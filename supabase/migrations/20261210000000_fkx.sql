@@ -659,4 +659,29 @@ exception when others then
   raise notice 'pg_cron not available; clients drive the tick instead';
 end $$;
 
+-- ---------------------------------------------------------------- self-documentation (shown in the Supabase dashboard)
+comment on schema sandbox is '$FKX: the listed companies. Every table here is a stock. Marriages add real foreign keys here; IPOs create new tables here. Isolated from game data.';
+comment on schema private is '$FKX: internal helpers and the host PIN. Not exposed through the API.';
+comment on table public.market is '$FKX: the one market row: open/closed, marriage threshold, bot level, last heartbeat and next chaos time.';
+comment on table public.stocks is '$FKX: one row per sandbox table. price = live crowd price; fair = value from relationships (marriages, references); vol = how wild it trades.';
+comment on table public.players is '$FKX: one row per phone (anonymous sign-in). Everyone starts with 1,000 coins.';
+comment on table public.holdings is '$FKX: shares each player owns, with average buy price.';
+comment on table public.trades is '$FKX: every buy and sell, by players and by the house bots (player_id null).';
+comment on table public.ticks is '$FKX: price history, about one point per table per second; kept for 30 minutes. Drawn as candles on the TV.';
+comment on table public.pairs is '$FKX: every pair of tables that has been swiped: yes/no votes, net love, and the key that would join them.';
+comment on table public.swipes is '$FKX: each player''s last vote per pair (3-minute cooldown).';
+comment on table public.marriages is '$FKX: every marriage and divorce, with the exact ALTER TABLE statement that was run.';
+comment on table public.news is '$FKX: the news wire: marriages, divorces, IPOs, rumors, volume spikes, chaos and press releases.';
+comment on table public.news_votes is '$FKX: believe / doubt votes on press releases (one per player).';
+comment on function public.join_game(text) is '$FKX: join (or rename) as the signed-in anonymous user.';
+comment on function public.trade(text, int) is '$FKX: buy (qty > 0) or sell (qty < 0) up to 50 shares at the live price; moves the price.';
+comment on function public.swipe(text, text, boolean) is '$FKX: vote MARRY (true) or NOPE (false) on a pair of tables; may trigger a marriage or a divorce.';
+comment on function public.list_table(text, text[]) is '$FKX: IPO. Creates a real sandbox table for 250 coins (once per player); the founder gets 5 shares.';
+comment on function public.vote_news(bigint, boolean) is '$FKX: believe or doubt a press release; moves the tables named in it by 1%.';
+comment on function public.tick() is '$FKX: the market heartbeat (pg_cron every second; clients may call it too, it self-throttles): pull to fair value, noise, bots, rumors, spikes, chaos.';
+comment on function public.host_event(text, text) is '$FKX host: trigger a chaos event now (needs the host PIN).';
+comment on function public.host_config(text, int, int) is '$FKX host: set the marriage vote threshold and bot level (needs the host PIN).';
+comment on function public.host_reveal(text) is '$FKX host: close the market and reveal the migration the room wrote (needs the host PIN).';
+comment on function public.host_reset(text) is '$FKX host: drop player tables and foreign keys, wipe the game, reseed (needs the host PIN).';
+
 select private.seed() where not exists (select 1 from public.stocks);

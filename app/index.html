@@ -2,12 +2,58 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>$FKX · Foreign Key Exchange</title>
+    <title>$FKX · Foreign Key Exchange: the stock market where database tables are the stocks</title>
+    <meta name="description" content="A live multiplayer trading game built on Supabase. Database tables are stocks: buy and sell from your phone, swipe to marry tables (a real foreign key is created in Postgres), list your own table as an IPO, and survive production chaos. Open on a desktop for the trading terminal; scan the QR code to play." />
+    <meta name="keywords" content="Supabase, Postgres, hackathon, trading game, foreign key, realtime, multiplayer, database" />
+    <meta name="theme-color" content="#000000" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://fkx.vercel.app/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="$FKX · Foreign Key Exchange" />
+    <meta property="og:url" content="https://fkx.vercel.app/" />
+    <meta property="og:title" content="$FKX · Foreign Key Exchange" />
+    <meta property="og:description" content="The stock market where database tables are the stocks. Trade from your phone; when two tables fall in love, the room creates a real foreign key. Built on Supabase." />
+    <meta property="og:image" content="https://fkx.vercel.app/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The $FKX trading terminal: a heatmap of database tables, live candle charts, a love meter and a news wire." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="$FKX · Foreign Key Exchange" />
+    <meta name="twitter:description" content="The stock market where database tables are the stocks. Built on Supabase." />
+    <meta name="twitter:image" content="https://fkx.vercel.app/og.png" />
+
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"WebApplication","name":"$FKX · Foreign Key Exchange","url":"https://fkx.vercel.app/","applicationCategory":"GameApplication","operatingSystem":"Any (web browser)",
+       "description":"A live multiplayer trading game where database tables are stocks. Built on Supabase: anonymous auth, Postgres functions, row level security, Realtime and pg_cron.",
+       "codeRepository":"https://github.com/arielmiki/fkx","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+    </script>
   </head>
   <body style="margin:0;background:#000">
-    <div id="root"></div>
+    <!-- Readable without JavaScript (crawlers, link previews). React replaces this when the app starts. -->
+    <div id="root">
+      <main style="font-family:ui-monospace,monospace;color:#E6E6E6;max-width:860px;margin:0 auto;padding:48px 24px;line-height:1.6">
+        <p style="color:#FFB000;font-weight:800">$FKX · FOREIGN KEY EXCHANGE</p>
+        <h1>The stock market where database tables are the stocks.</h1>
+        <p>A live multiplayer trading game built for the Supabase hackathon. A desktop or TV shows a trading terminal; players scan a QR code and trade from their phones with 1,000 coins.</p>
+        <h2>How to play</h2>
+        <ol>
+          <li><b>Buy and sell</b> tables like stocks. Buying pushes the price up, selling pushes it down.</li>
+          <li><b>Swipe</b> pairs of tables: MARRY or NOPE. With enough votes the two tables marry and the game runs a real <code>ALTER TABLE … ADD FOREIGN KEY</code> in Postgres.</li>
+          <li><b>List your own table</b> (IPO) for 250 coins: a real table is created and starts trading.</li>
+          <li><b>Survive chaos</b>: DELETE without WHERE, GDPR audits and rumors move prices; prices drift back to a fair value set by each table's relationships.</li>
+        </ol>
+        <h2>Links</h2>
+        <ul>
+          <li>Trading terminal (desktop): <a style="color:#3AC7FF" href="/#/tv">fkx.vercel.app/#/tv</a></li>
+          <li>Play on a phone: <a style="color:#3AC7FF" href="/#/play">fkx.vercel.app/#/play</a></li>
+          <li>Source code: <a style="color:#3AC7FF" href="https://github.com/arielmiki/fkx">github.com/arielmiki/fkx</a></li>
+        </ul>
+        <h2>Built with Supabase</h2>
+        <p>Anonymous Auth · Postgres functions (security definer) · Row Level Security · Realtime · pg_cron (1-second market tick) · real foreign keys and tables created at runtime. Front end: React and Vite on Vercel.</p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

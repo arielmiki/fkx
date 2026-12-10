@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
+import Landing from './landing/Landing';
 import Phone from './phone/Phone';
 import Terminal from './tv/Terminal';
 
-// #/play → the phone controller; everything else → the big screen.
+// /       → the landing page (explains the game, then opens the terminal by itself)
+// #/tv    → the trading terminal (the big screen)
+// #/play  → the phone controller
 // A phone that opens the bare site is sent to #/play, so the plain link works for players too.
 const isPhone = () => matchMedia('(pointer: coarse)').matches && innerWidth < 800;
 // before the first render, so the backend starts in phone mode
@@ -15,5 +18,7 @@ export default function App() {
     addEventListener('hashchange', f);
     return () => removeEventListener('hashchange', f);
   }, []);
-  return route.startsWith('#/play') ? <Phone /> : <Terminal />;
+  if (route.startsWith('#/play')) return <Phone />;
+  if (route.startsWith('#/tv')) return <Terminal />;
+  return <Landing />;
 }

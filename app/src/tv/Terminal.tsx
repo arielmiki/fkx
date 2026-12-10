@@ -123,7 +123,7 @@ export default function Terminal() {
           {actions.map(([k, label, c, f]) => (
             <button key={k} className="fkey" onClick={() => run(label, f)}><b className={c}>{k.toUpperCase()}</b>{label}</button>
           ))}
-          {!host && <span className="dim">VIEW ONLY · open /?pin=YOURPIN to host</span>}
+          {!host && <span className="dim">VIEW ONLY · open /#/tv?pin=YOURPIN to host</span>}
           <span style={{ flex: 1 }} />
           {flash && <span className="amb">{flash}</span>}
           <span className="up">● {be.mode === 'demo' ? 'DEMO · SUPABASE SQL IN THIS BROWSER' : 'REALTIME · SUPABASE'}</span>

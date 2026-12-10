@@ -2,14 +2,30 @@
 
 A stock market where the stocks are **database tables**. A TV shows a live trading terminal; the audience trades from their phones. Buying pushes a price up ("fak"), selling pushes it down ("bruh"). Phones also swipe pairs of tables: enough MARRY votes and the two tables marry, which runs a **real `ALTER TABLE ... ADD FOREIGN KEY`** in an isolated `sandbox` schema. Players can list their own tables (IPO). Every couple of minutes something breaks: DELETE without WHERE, a GDPR audit, the CEO discovers blockchain.
 
-Live: **https://fkx.vercel.app**
+Live: **https://fkx.vercel.app** (open on a desktop) · phones: **https://fkx.vercel.app/#/play**
+
+![The $FKX landing page](docs/landing.png)
+
+## Try it in one minute
+
+1. Open **https://fkx.vercel.app** on a desktop. The landing page explains the game, then opens the trading terminal by itself (or click **OPEN TERMINAL**).
+2. Scan the QR code with your phone (or open `/#/play`), pick a name, and you get 1,000 coins.
+3. Tap **BUY**: the price jumps on the big screen and the room hears "fak". **SELL** says "bruh". (Click the terminal once to allow sound.)
+4. Open **SWIPE** and vote **MARRY** on two tables that share a key (like `orders` and `users`). At 10 net votes they marry: the game runs a real `ALTER TABLE ... ADD FOREIGN KEY` and both prices jump.
+5. In **WALLET**, list your own table for 250 coins: a real table is created in Postgres and starts trading.
+6. Watch the news wire: every couple of minutes, chaos (DELETE without WHERE, a GDPR audit, the CEO discovers blockchain) hits a few tables.
+
+![The trading terminal](docs/terminal.png)
+
+![The phone: join, how to play, trade, swipe](docs/phone.png)
 
 ## Screens
 
 | URL | Who | What |
 |---|---|---|
-| `/` | Laptop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
-| `/?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
+| `/` | Desktop | Landing page: what the game is and how to play; opens the terminal after 15 s. |
+| `/#/tv` | Desktop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
+| `/#/tv?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
 | `/#/play` | Phones | Join, TRADE, SWIPE, WALLET (balance, holdings, list your own table), NEWS. The TV shows a QR code to it; a phone opening `/` is sent here. |
 
 The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle charts (press `C`; pick the table per chart, saved in the browser), love meter, time and sales, news wire, and a breaking-news banner. Click once anywhere to allow sound.
