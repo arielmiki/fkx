@@ -1,5 +1,5 @@
 // Run: cd app && node scripts/engine-tests.mjs ../supabase/migrations/20261210000000_fkx.sql
-// The 10 tests from ENGINE_SPEC.md section 4, against the migration in PGlite.
+// The 10 tests from ENGINE_SPEC.md section 4, plus 4 for votes, swipes and IPO shares, against the migration in PGlite.
 import { PGlite } from '@electric-sql/pglite';
 import fs from 'fs';
 let fails = 0;
@@ -203,4 +203,65 @@ for (const [shock, heat] of [[0, 1], [0.1, 1], [-0.1, 1], [0, 0.5], [0, 2.2]]) {
      '10 300 ticks with bots: conserved, no negative cash or shares, no stale orders', `bot trades ${botTrades}, value-bot orders ${resting}`);
 }
 
-console.log(fails ? `${fails} FAILED` : 'ALL 10 TESTS PASS');
+// 11. Vote ring: buy, a crowd of accounts believes a press release on that table, sell. Must lose, now or after waiting.
+for (const wait of [0, 3, 8, 20]) {
+  const t = await fresh();
+  for (let i = 1; i <= 15; i++) await t.join(i, i === 1 ? 5000 : 1000);
+  const st = t.quiet;
+  await t.q('update stocks set vol = 0, drift = 0, heat = 1, fair = price where id = $1', [st]);   // no noise, no trend, no pull
+  const money0 = (await t.q('select sum(cash) c from players'))[0].c;
+  for (let round = 0; round < 5; round++) {
+    await t.trade(1, st, 20);
+    const id = (await t.q("insert into news (kind, syms, headline) values ('excuse', $1, 'test excuse') returning id", [[st]]))[0].id;
+    for (let i = 2; i <= 15; i++) { await t.as(t.U(i)); await t.q('select public.vote_news($1, true)', [id]); }
+    for (let k = 0; k < wait; k++) { await t.q("update market set last_tick = now() - interval '2 s' where id = 1"); await t.q('select public.tick()'); }
+    await t.trade(1, st, -20);
+  }
+  const money1 = (await t.q('select sum(cash) c from players'))[0].c;
+  ok(Number(money1) < Number(money0), `11 vote ring (14 believers, 5 rounds, sell after ${wait} ticks): the ring loses`, `${Number(money0).toFixed(2)} -> ${Number(money1).toFixed(2)}`);
+}
+
+// 12. Swipe ring: buy, accounts swipe MARRY on every pair with that table, sell. Must lose.
+{
+  const t = await fresh();
+  for (let i = 1; i <= 8; i++) await t.join(i, i === 1 ? 5000 : 1000);
+  const st = t.quiet;
+  await t.q('update stocks set vol = 0, drift = 0, heat = 1, fair = price where id = $1', [st]);
+  const others = (await t.q('select id from stocks where id <> $1', [st])).map((r) => r.id);
+  const c0 = await t.cash(1);
+  await t.trade(1, st, 20);
+  for (let i = 2; i <= 8; i++) for (const o of others) { await t.as(t.U(i)); try { await t.q('select public.swipe($1, $2, true)', [st, o]); } catch {} }
+  const before = Number((await t.q('select price, sentiment from stocks where id = $1', [st]))[0].price);
+  await t.trade(1, st, -20);
+  ok((await t.cash(1)) < c0, '12 swipe ring (7 accounts swipe MARRY on every pair): the ring loses', `chart was pushed to ${before}, cash ${c0} -> ${(await t.cash(1)).toFixed(2)}`);
+}
+
+// 13. Vote rules
+{
+  const t = await fresh(); await t.join(1);
+  const st = t.quiet;
+  const chaosId = (await t.q("insert into news (kind, syms, headline) values ('chaos', $1, 'x') returning id", [[st]]))[0].id;
+  const oldId = (await t.q("insert into news (kind, syms, headline, at) values ('excuse', $1, 'x', now() - interval '2 minutes') returning id", [[st]]))[0].id;
+  const newId = (await t.q("insert into news (kind, syms, headline) values ('excuse', $1, 'x') returning id", [[st]]))[0].id;
+  const refused = async (f) => { try { await f(); return false; } catch { return true; } };
+  await t.as(t.U(1));
+  const r1 = await refused(() => t.q('select public.vote_news($1, true)', [chaosId]));
+  const r2 = await refused(() => t.q('select public.vote_news($1, true)', [oldId]));
+  await t.as(t.U(9));   // never joined
+  const r3 = await refused(() => t.q('select public.vote_news($1, true)', [newId]));
+  ok(r1 && r2 && r3, '13 votes only on press releases, only within 60 s, only by joined players');
+}
+
+// 14. Founder shares are locked for 5 minutes
+{
+  const t = await fresh(); await t.join(1, 1000);
+  await t.as(t.U(1)); await t.q("select public.list_table('lab_test', array['user_id','note'])");
+  const r = async (f) => { try { await f(); return 'filled'; } catch (e) { return e.message; } };
+  const m1 = await r(() => t.trade(1, 'lab_test', -5));
+  await t.trade(1, 'lab_test', 3);
+  const m2 = await r(() => t.trade(1, 'lab_test', -3));
+  const m3 = await r(() => t.trade(1, 'lab_test', -1));
+  ok(/founder/.test(m1) && m2 === 'filled' && /founder|not enough/.test(m3), '14 founder shares cannot be sold for 5 minutes; bought shares can', `${m1} / ${m2} / ${m3}`);
+}
+
+console.log(fails ? `${fails} FAILED` : 'ALL 14 TESTS PASS');

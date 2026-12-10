@@ -38,7 +38,7 @@ export function createDemo(): Backend {
     const [market] = iso(await q<Raw['market']>('select * from market'));
     return {
       market,
-      stocks: iso(num(await q<Raw['stocks'][0]>('select * from stocks order by id'), ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock'])),
+      stocks: iso(num(await q<Raw['stocks'][0]>('select * from stocks order by id'), ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock', 'sentiment'])),
       players: iso(num(await q<Raw['players'][0]>('select id, name, cash, last_ipo_at, bot from players'), ['cash'])),
       holdings: num(await q<Raw['holdings'][0]>('select * from holdings where qty > 0'), ['avg']),
       trades: iso(num(await q<Raw['trades'][0]>('select * from trades order by id desc limit 60'), ['price', 'id'])),

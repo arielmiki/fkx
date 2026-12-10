@@ -71,6 +71,9 @@ alter table public.stocks add column if not exists spread numeric not null defau
 alter table public.stocks add column if not exists depth numeric not null default 0;
 alter table public.stocks add column if not exists mm_inv int not null default 0;
 alter table public.stocks add column if not exists mm_cash numeric not null default 0;
+-- sentiment: the part of the price that comes from votes and swipes. It shows on the chart, fades back out
+-- over about 15 s, and the house never pays it: the house quotes off price / (1 + sentiment).
+alter table public.stocks add column if not exists sentiment numeric not null default 0;
 update public.stocks set spread = round(0.002 + 0.001 * vol, 4), depth = round(0.0012 + 0.0005 * vol, 4) where spread = 0;
 update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
 
@@ -225,6 +228,14 @@ create or replace function private.shock(p_stock text, p_pct numeric) returns vo
 language sql security definer set search_path = public as
 $$ update stocks set shock = shock + p_pct where id = p_stock $$;
 
+-- crowd mood from a vote or a swipe: moves the chart now, fades back out, never paid by the house
+create or replace function private.mood(p_stock text, p_pct numeric) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform private.move(p_stock, p_pct, 0);
+  update stocks set sentiment = round((1 + sentiment) * (1 + p_pct) - 1, 6) where id = p_stock;
+end $$;
+
 -- fair value from relationships
 create or replace function private.recompute_fair(p_stock text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -344,6 +355,7 @@ end $$;
 --   depth and spread are fixed per table, so the mid depends only on the house's NET shares: any round trip
 --   gets back what it paid on the curve and loses the spread on every share. No volume term, no cap.
 --   News still being priced in (shock) is already in the quote, so nobody buys at the old price.
+--   Votes and swipes (sentiment) are left out of the quote: they move the chart for a moment, not the house.
 --   Players' resting orders get priority over the house at an equal or better price; they fill at their own
 --   price and do not move the mid. One global advisory lock (4242) serialises all trading and the tick.
 
@@ -351,10 +363,10 @@ create or replace function private.half_spread(st public.stocks) returns numeric
 $$ select greatest(st.depth, st.spread * st.heat) $$;
 
 create or replace function private.house_ask(st public.stocks, p_mid numeric) returns numeric language sql immutable as
-$$ select greatest(0.01, ceil(p_mid * (1 + private.half_spread(st) + greatest(st.shock, 0)) * 100) / 100) $$;
+$$ select greatest(0.01, ceil(p_mid / (1 + st.sentiment) * (1 + private.half_spread(st) + greatest(st.shock, 0)) * 100) / 100) $$;
 
 create or replace function private.house_bid(st public.stocks, p_mid numeric) returns numeric language sql immutable as
-$$ select greatest(0.01, floor(p_mid * (1 - private.half_spread(st) - greatest(-st.shock, 0)) * 100) / 100) $$;
+$$ select greatest(0.01, floor(p_mid / (1 + st.sentiment) * (1 - private.half_spread(st) - greatest(-st.shock, 0)) * 100) / 100) $$;
 
 -- move p_n shares for p_cost coins in total; a null player is the house (stocks.mm_inv, mm_cash)
 create or replace function private.xfer(p_buyer uuid, p_seller uuid, p_stock text, p_n int, p_cost numeric) returns void
@@ -390,6 +402,8 @@ begin
   mid := st.price; wallet := me.cash;
   select qty into held from holdings where player_id = p_player and stock_id = p_stock;
   held := coalesce(held, 0);
+  -- a founder's 5 free shares unlock 5 minutes after the listing
+  if st.listed_by = p_player and st.listed_at > now() - interval '5 minutes' then held := greatest(0, held - 5); end if;
 
   while left_ > 0 loop
     if buy then
@@ -521,8 +535,12 @@ begin
   if p_qty < 0 then
     select qty into held from holdings where player_id = me.id and stock_id = p_stock;
     if coalesce(held, 0) < -p_qty then raise exception 'not enough shares'; end if;
+    if exists (select 1 from stocks where id = p_stock and listed_by = me.id and listed_at > now() - interval '5 minutes')
+       and coalesce(held, 0) - 5 < -p_qty then raise exception 'founder shares unlock 5 minutes after listing'; end if;
   end if;
-  if private.take(me.id, p_stock, p_qty, null) < abs(p_qty) then raise exception 'not enough cash'; end if;
+  if private.take(me.id, p_stock, p_qty, null) < abs(p_qty) then
+    raise exception '%', case when p_qty > 0 then 'not enough cash' else 'founder shares unlock 5 minutes after listing' end;
+  end if;
 end $$;
 
 create or replace function public.place_order(p_stock text, p_side text, p_price numeric, p_qty int) returns bigint
@@ -634,8 +652,8 @@ begin
   update pairs p set yes = p.yes + p_yes::int, no = p.no + (not p_yes)::int,
     love = p.love + case when p_yes then 1 else -1 end, updated_at = now()
   where p.a = va and p.b = vb returning * into pr;
-  perform private.move(va, case when p_yes then 0.003 else -0.003 end, 0);
-  perform private.move(vb, case when p_yes then 0.003 else -0.003 end, 0);
+  perform private.mood(va, case when p_yes then 0.003 else -0.003 end);
+  perform private.mood(vb, case when p_yes then 0.003 else -0.003 end);
   need := (select marry_votes from market);
   if pr.status = 'single' and pr.love >= need and pr.yes >= 0.7 * (pr.yes + pr.no) then
     perform private.marry(va, vb);
@@ -653,14 +671,19 @@ end $$;
 
 create or replace function public.vote_news(p_news bigint, p_believe boolean) returns void
 language plpgsql security definer set search_path = public as $$
-declare n news; s text;
+declare n news; s text; k numeric;
 begin
-  if auth.uid() is null then raise exception 'sign in first'; end if;
+  if not exists (select 1 from players where id = auth.uid()) then raise exception 'join first'; end if;
+  select * into n from news where id = p_news for update;
+  if n.id is null or n.kind <> 'excuse' then raise exception 'only press releases take votes'; end if;
+  if n.at < now() - interval '60 seconds' then raise exception 'voting on this one has closed'; end if;
   insert into news_votes (news_id, player_id) values (p_news, auth.uid()) on conflict do nothing;
   if not found then return; end if;
-  update news set believe = believe + p_believe::int, doubt = doubt + (not p_believe)::int where id = p_news returning * into n;
+  -- each vote counts less than the one before: 10 votes move a table under 3%, 100 under 5.2%
+  k := 0.01 / (1 + n.believe + n.doubt);
+  update news set believe = believe + p_believe::int, doubt = doubt + (not p_believe)::int where id = p_news;
   foreach s in array n.syms loop
-    perform private.move(s, case when p_believe then 0.01 else -0.01 end, 0);
+    perform private.mood(s, case when p_believe then k else -k end);
   end loop;
 end $$;
 
@@ -820,6 +843,12 @@ begin
       + (random() + random() + random() + random() - 2) * 0.0014 * s.vol * s.heat)::numeric, 0);
   end loop;
   update stocks set shock = case when abs(shock) < 0.0005 then 0 else round(shock * 0.75, 6) end where shock <> 0;
+  -- crowd mood fades: take back 15% of it each second, from the price and from sentiment alike
+  for s in select id, sentiment from stocks where sentiment <> 0 loop
+    jump := case when abs(s.sentiment) < 0.0005 then s.sentiment else s.sentiment * 0.15 end;
+    perform private.move(s.id, (-jump / (1 + s.sentiment))::numeric, 0);
+    update stocks set sentiment = round(sentiment - jump, 6) where id = s.id;
+  end loop;
   -- the house fills resting orders the price has moved through
   for s in select distinct stock_id as id from orders where status = 'open' loop perform private.sweep(s.id); end loop;
 
@@ -986,7 +1015,7 @@ comment on function public.book(text, int) is '$FKX: the order book: players'' o
 comment on table public.orders is '$FKX: resting limit orders. Nothing is reserved; cash or shares are checked when an order is hit.';
 comment on function public.swipe(text, text, boolean) is '$FKX: vote MARRY (true) or NOPE (false) on a pair of tables; may trigger a marriage or a divorce.';
 comment on function public.list_table(text, text[]) is '$FKX: IPO. Creates a real sandbox table for 250 coins (once per player); the founder gets 5 shares.';
-comment on function public.vote_news(bigint, boolean) is '$FKX: believe or doubt a press release; moves the tables named in it by 1%.';
+comment on function public.vote_news(bigint, boolean) is '$FKX: believe or doubt a press release within 60 s. Moves the chart a little (less with each vote) and fades out; the house does not pay for it.';
 comment on function public.tick() is '$FKX: the market heartbeat (pg_cron every second; clients may call it too, it self-throttles): pull to fair value, noise, bots, rumors, spikes, chaos.';
 comment on function public.host_event(text, text) is '$FKX host: trigger a chaos event now (needs the host PIN).';
 comment on function public.host_config(text, int, int) is '$FKX host: set the marriage vote threshold and bot level (needs the host PIN).';

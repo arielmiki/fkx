@@ -62,7 +62,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     ]);
     return {
       market: market as unknown as Raw['market'],
-      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock']),
+      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock', 'sentiment']),
       players: num(players as Raw['players'], ['cash']),
       holdings: num(holdings as Raw['holdings'], ['avg']),
       trades: num(trades as Raw['trades'], ['price']),

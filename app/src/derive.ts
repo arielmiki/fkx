@@ -158,7 +158,7 @@ export function loveMeter(raw: Raw, n = 5) {
 // rule as private.house_ask / house_bid in SQL. Resting player orders can only make it better.
 export function houseQuote(s: Stock, qty: number, side: 'buy' | 'sell') {
   const h = Math.max(s.depth, s.spread * s.heat);
-  let mid = s.price, total = 0;
+  let mid = s.price / (1 + (s.sentiment ?? 0)), total = 0;   // the house ignores vote and swipe mood
   for (let i = 0; i < qty; i++) {
     if (side === 'buy') { total += Math.max(0.01, Math.ceil(mid * (1 + h + Math.max(s.shock, 0)) * 100 - 1e-9) / 100); mid *= 1 + s.depth; }
     else { total += Math.max(0.01, Math.floor(mid * (1 - h - Math.max(-s.shock, 0)) * 100 + 1e-9) / 100); mid /= 1 + s.depth; }

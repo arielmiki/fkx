@@ -288,12 +288,12 @@ function NewsTab({ raw, act }: { raw: Raw; act: Act }) {
         <div key={n.id} className={'card' + (n.kind === 'excuse' ? ' exc' : '')}>
           <div className="dim" style={{ fontSize: 11 }}>{hhmmss(n.at)} · {n.kind.toUpperCase()}</div>
           <div style={{ fontSize: 14, lineHeight: 1.4 }}>{n.headline}</div>
-          {n.kind === 'excuse' && (raw.myNewsVotes.includes(n.id) ? (
+          {n.kind === 'excuse' && (raw.myNewsVotes.includes(n.id) || Date.now() - Date.parse(n.at) > 60_000 ? (   // votes close after 60 s
             <div className="dim2" style={{ fontSize: 13 }}>BELIEVE {n.believe} · DON'T BUY IT {n.doubt}</div>
           ) : (
             <div className="two">
-              <button className="btn buy" onClick={() => act(() => be.voteNews(n.id, true), 'Believed. +1%')}>BELIEVE</button>
-              <button className="btn sell" onClick={() => act(() => be.voteNews(n.id, false), 'Doubted. −1%')}>DON'T BUY IT</button>
+              <button className="btn buy" onClick={() => act(() => be.voteNews(n.id, true), 'Believed. The chart twitches up.')}>BELIEVE</button>
+              <button className="btn sell" onClick={() => act(() => be.voteNews(n.id, false), 'Doubted. The chart twitches down.')}>DON'T BUY IT</button>
             </div>
           ))}
         </div>

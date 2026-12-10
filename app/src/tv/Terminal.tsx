@@ -355,7 +355,7 @@ function Wire({ raw }: { raw: Raw }) {
         {raw.news.slice(0, 7).map((n, i) => (
           <div key={n.id} className={i < 2 ? 'nw-hot nw-' + (KIND[n.kind] ?? 'dim2') : ''}>
             <b className={KIND[n.kind] ?? 'dim2'}>{hhmmss(n.at)}</b> {n.headline}
-            {n.kind === 'excuse' && <div style={{ fontSize: 12, marginTop: 2 }}><span className="up">BELIEVE {n.believe}</span> · <span className="dn">DON'T BUY IT {n.doubt}</span> <span className="dim">· vote on your phone</span></div>}
+            {n.kind === 'excuse' && <div style={{ fontSize: 12, marginTop: 2 }}><span className="up">BELIEVE {n.believe}</span> · <span className="dn">DON'T BUY IT {n.doubt}</span> <span className="dim">· vote on your phone within 60 s</span></div>}
           </div>
         ))}
       </div>
