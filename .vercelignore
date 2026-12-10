@@ -1,0 +1,9 @@
+.secrets
+.env
+app/.env
+**/node_modules
+app/dist
+demo
+.vercel
+supabase/.temp
+.env.local

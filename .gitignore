@@ -1,0 +1,11 @@
+.env
+.env*
+.env.local
+.secrets/
+.vercel
+app/.env
+app/dist/
+node_modules/
+supabase/.temp/
+!app/.env.example
+demo/*.mp4

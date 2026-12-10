@@ -1,0 +1,12 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;800&display=swap');
+
+:root {
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --fg: #E6E6E6;
+  --amb: #FFB000;
+  --up: #00D26A;
+  --dn: #FF3B3B;
+  --cya: #3AC7FF;
+  color-scheme: dark;
+}
+html, body { margin: 0; background: #000; }

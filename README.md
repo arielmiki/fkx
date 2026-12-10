@@ -1,0 +1,59 @@
+# $FKX · Foreign Key Exchange
+
+A stock market where the stocks are **database tables**. A TV shows a live trading terminal; the audience trades from their phones. Buying pushes a price up ("fak"), selling pushes it down ("bruh"). Phones also swipe pairs of tables: enough MARRY votes and the two tables marry, which runs a **real `ALTER TABLE ... ADD FOREIGN KEY`** in an isolated `sandbox` schema. Players can list their own tables (IPO). Every couple of minutes something breaks: DELETE without WHERE, a GDPR audit, the CEO discovers blockchain.
+
+Live: **https://fkx.vercel.app**
+
+## Screens
+
+| URL | Who | What |
+|---|---|---|
+| `/` | Laptop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
+| `/?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
+| `/#/play` | Phones | Join, TRADE, SWIPE, LIST (IPO), WALLET. The TV shows a QR code to it; a phone opening `/` is sent here. |
+
+The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle charts (press `C`; pick the table per chart, saved in the browser), love meter, time and sales, news wire, and a breaking-news banner. Click once anywhere to allow sound.
+
+## Market rules
+
+| Rule | Effect |
+|---|---|
+| Fair value | `base × (1 + 0.20·marriages + 0.10·tables referencing it)`; unmarried for 2+ min loses 2% a minute |
+| Every second | price moves ~1% of the way back to fair, plus a mood and a wiggle sized by each table's own volatility |
+| Trade | moves the price at once; small or quiet tables move more |
+| Swipe | MARRY +0.3% and +1 love, NOPE −0.3% and −1 love; 10 net love at ≥70% MARRY = marriage (+20% fair); love falling 8 below that = divorce (FK dropped, −25%) |
+| IPO | 250 coins, one per player, creates a real table; founder gets 5 shares |
+| Events | rumors, volume spikes, orphan warnings, and chaos every 90–150 s that hits a few tables |
+
+## Host keys (with the PIN)
+
+`3` DELETE without WHERE · `4` prod down · `5` migration day · `6` blockchain · `7` GDPR audit · `8` cascade · `V` marriage threshold · `B` bot level · `9` reveal the migration SQL · `0` reset · `S` sound · `C` chart layout
+
+## Run it
+
+```bash
+cd app && npm install && npm run dev      # 0.0.0.0:5173
+```
+
+With no Supabase settings it runs a **demo**: the same SQL migration on PGlite (Postgres in WebAssembly) inside the browser, with bots. A phone and the TV do not share state in this mode.
+
+For real multiplayer:
+
+1. Create a Supabase project, enable **Anonymous sign-ins**, and enable the **pg_cron** extension (keeps the market ticking every second).
+2. Apply `supabase/migrations/20261210000000_fkx.sql` (`npx supabase link` then `npx supabase db push --remote`).
+3. Host PIN: `select host_pin from private.settings;`
+4. Put `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `app/.env` (see `app/.env.example`), or in the Vercel project's environment variables.
+
+## How it uses Supabase
+
+| Piece | Supabase feature |
+|---|---|
+| Phones join with one tap | Auth, anonymous sign-in |
+| Trades, swipes, IPOs | Postgres functions (`security definer`), one transaction each: no negative cash, no overselling |
+| Marriage | `information_schema` finds the `<table>_id` column, then a real `ALTER TABLE sandbox.x ADD CONSTRAINT ... FOREIGN KEY` |
+| Market heartbeat | `pg_cron` calls `tick()` every second; clients may call it too (it self-throttles) |
+| Live TV and phones | Realtime `postgres_changes`, coalesced into one refetch |
+| Host controls | functions that check a PIN kept in the unexposed `private` schema |
+| Security | RLS on every table: read for all, no direct writes |
+
+Design tokens: [DESIGN.md](DESIGN.md).

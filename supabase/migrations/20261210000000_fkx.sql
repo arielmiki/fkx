@@ -1,0 +1,662 @@
+-- Foreign Key Exchange ($FKX) v2
+-- Every table is a stock. Price = crowd pressure that fades back to a FAIR VALUE set by relationships.
+--   fair = base × (1 + 0.20·marriages + 0.10·references) × orphan factor
+--   trades push price at once; every second price moves ~1% of the way back to fair (+ a small wiggle)
+--   swipes: ±0.3% and ±1 love; love ≥ marry_votes with ≥70% yes = marriage = a REAL foreign key in `sandbox`
+--   IPO: any player lists one table per game (a real sandbox table) for a 250-coin fee; founder gets 5 shares
+--   automatic news: marriage, divorce, IPO, volume spike, orphan warning, chaos every 90-150 s
+-- All writes go through security-definer functions; RLS allows reads only.
+
+create schema if not exists sandbox;
+create schema if not exists private;
+
+-- ---------------------------------------------------------------- sandbox: the listed companies (no FKs on purpose)
+create table if not exists sandbox.users     (id bigint generated always as identity primary key, email text, name text, created_at text);
+create table if not exists sandbox.orders    (id bigint generated always as identity primary key, user_id bigint, total text, status text);
+create table if not exists sandbox.payments  (id bigint generated always as identity primary key, order_id bigint, amount text, provider text);
+create table if not exists sandbox.products  (id bigint generated always as identity primary key, name text, price text, stock text);
+create table if not exists sandbox.reviews   (id bigint generated always as identity primary key, product_id bigint, user_id bigint, stars text, body text);
+create table if not exists sandbox.addresses (id bigint generated always as identity primary key, user_id bigint, city text, zip text);
+create table if not exists sandbox.carts     (id bigint generated always as identity primary key, session_id text, updated_at text);
+create table if not exists sandbox.coupons   (id bigint generated always as identity primary key, code text, pct text);
+
+create table if not exists private.settings (id int primary key default 1 check (id = 1), host_pin text not null);
+insert into private.settings (host_pin) values (lpad((floor(random() * 1000000))::int::text, 6, '0')) on conflict do nothing;
+
+-- ---------------------------------------------------------------- game tables
+create table if not exists public.market (
+  id int primary key default 1 check (id = 1),
+  status text not null default 'open',
+  revealed boolean not null default false,
+  marry_votes int not null default 10,          -- net love needed for a marriage
+  bot_level int not null default 1,             -- 0 = no bots; bots trade and swipe each tick
+  max_tables int not null default 20,
+  last_tick timestamptz not null default now() - interval '1 minute',
+  next_chaos_at timestamptz not null default now() + interval '2 minutes'
+);
+insert into public.market default values on conflict do nothing;
+
+create table if not exists public.stocks (
+  id text primary key,
+  sym text not null,
+  cols text[] not null,
+  profile text not null,
+  base numeric not null,
+  fair numeric not null,
+  price numeric not null,
+  open numeric not null,
+  high numeric not null,
+  low numeric not null,
+  volume int not null default 0,
+  marriages int not null default 0,
+  refs int not null default 0,                  -- live FKs that point AT this table
+  listed_by uuid,
+  listed_at timestamptz not null default now(),
+  orphan_since timestamptz default now(),
+  orphan_warned boolean not null default false,
+  last_spike_at timestamptz,
+  vol numeric not null default 1,               -- personality: how wild this table trades (0.6 to 2.4)
+  drift numeric not null default 0              -- mood: a trend that comes and goes
+);
+alter table public.stocks add column if not exists vol numeric not null default 1;
+alter table public.stocks add column if not exists drift numeric not null default 0;
+update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
+
+create table if not exists public.players (
+  id uuid primary key,
+  name text not null check (char_length(name) between 1 and 20),
+  cash numeric not null default 1000,
+  last_ipo_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.holdings (
+  player_id uuid references public.players on delete cascade,
+  stock_id text references public.stocks on delete cascade,
+  qty int not null default 0 check (qty >= 0),
+  avg numeric not null default 0,
+  primary key (player_id, stock_id)
+);
+
+create table if not exists public.trades (
+  id bigint generated always as identity primary key,
+  player_id uuid,
+  who text not null,
+  stock_id text not null,
+  side text not null,
+  qty int not null,
+  price numeric not null,
+  at timestamptz not null default now()
+);
+create index if not exists trades_stock_at on public.trades (stock_id, at desc);
+
+create table if not exists public.ticks (
+  id bigint generated always as identity primary key,
+  stock_id text not null,
+  price numeric not null,
+  fair numeric not null,
+  volume int not null default 0,
+  at timestamptz not null default now()
+);
+create index if not exists ticks_at on public.ticks (at);
+
+create table if not exists public.pairs (
+  a text not null, b text not null,             -- a < b
+  fk_from text, fk_col text, fk_to text,
+  compat int not null,
+  yes int not null default 0,
+  no int not null default 0,
+  love int not null default 0,
+  status text not null default 'single',        -- single | married
+  love_at_marriage int,
+  married_at timestamptz,
+  updated_at timestamptz not null default now(),
+  primary key (a, b),
+  check (a < b)
+);
+
+create table if not exists public.swipes (
+  player_id uuid not null,
+  a text not null, b text not null,
+  vote boolean not null,
+  at timestamptz not null default now(),
+  primary key (player_id, a, b)
+);
+
+create table if not exists public.marriages (
+  id bigint generated always as identity primary key,
+  a text not null, b text not null,
+  fk_from text, fk_to text, constraint_name text,
+  sql text not null,
+  applied boolean not null default false,
+  at timestamptz not null default now(),
+  divorced_at timestamptz
+);
+
+create table if not exists public.news (
+  id bigint generated always as identity primary key,
+  kind text not null,                           -- marriage | divorce | ipo | spike | orphan | chaos | excuse | info
+  syms text[] not null default '{}',
+  headline text not null,
+  believe int not null default 0,
+  doubt int not null default 0,
+  at timestamptz not null default now()
+);
+
+create table if not exists public.news_votes (
+  news_id bigint references public.news on delete cascade,
+  player_id uuid,
+  primary key (news_id, player_id)
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['market','stocks','players','holdings','trades','ticks','pairs','swipes','marriages','news','news_votes'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists read_all on public.%I', t);
+    execute format('create policy read_all on public.%I for select to anon, authenticated using (true)', t);
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------- helpers
+create or replace function private.pick(arr text[]) returns text language sql volatile as
+$$ select arr[1 + floor(random() * array_length(arr, 1))::int] $$;
+
+create or replace function private.singular(t text) returns text language sql immutable as
+$$ select case when t like '%sses' then left(t, -2) when t like '%ies' then left(t, -3) || 'y' when t like '%s' then left(t, -1) else t end $$;
+
+-- a market-wide shock hits each table a bit differently
+create or replace function private.jitter(x numeric) returns numeric language sql volatile as
+$$ select x * (0.6 + random() * 0.8)::numeric $$;
+
+create or replace function private.news(p_kind text, p_syms text[], p_headline text) returns void
+language sql security definer set search_path = public as
+$$ insert into news (kind, syms, headline) values (p_kind, p_syms, p_headline) $$;
+
+-- move a price by pct (0.25 = +25%); fair is untouched, so the move fades unless fair backs it
+create or replace function private.move(p_stock text, p_pct numeric, p_vol int default 0) returns void
+language plpgsql security definer set search_path = public as $$
+declare np numeric;
+begin
+  update stocks set
+    price = greatest(0.5, round(price * (1 + p_pct), 2)),
+    high = greatest(high, greatest(0.5, round(price * (1 + p_pct), 2))),
+    low = least(low, greatest(0.5, round(price * (1 + p_pct), 2))),
+    volume = volume + p_vol
+  where id = p_stock returning price into np;
+  if np is not null then
+    insert into ticks (stock_id, price, fair, volume) select id, price, fair, p_vol from stocks where id = p_stock;
+  end if;
+end $$;
+
+-- fair value from relationships
+create or replace function private.recompute_fair(p_stock text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update stocks set fair = round(base * (1 + 0.20 * marriages + 0.10 * refs) *
+    case when marriages = 0 and orphan_since < now() - interval '2 minutes'
+      then greatest(0.4, 1 - 0.02 * extract(epoch from (now() - orphan_since - interval '2 minutes')) / 60)
+      else 1 end, 2)
+  where id = p_stock;
+end $$;
+
+create or replace function private.check_pin(p_pin text) returns void language plpgsql security definer as $$
+begin
+  if not exists (select 1 from private.settings where host_pin = p_pin) then raise exception 'bad host pin'; end if;
+end $$;
+
+create or replace function private.fk_for(x text, y text, out fk_from text, out fk_col text, out fk_to text)
+language plpgsql stable as $$
+begin
+  if exists (select 1 from information_schema.columns c where c.table_schema = 'sandbox' and c.table_name = x and c.column_name = private.singular(y) || '_id') then
+    fk_from := x; fk_col := private.singular(y) || '_id'; fk_to := y;
+  elsif exists (select 1 from information_schema.columns c where c.table_schema = 'sandbox' and c.table_name = y and c.column_name = private.singular(x) || '_id') then
+    fk_from := y; fk_col := private.singular(x) || '_id'; fk_to := x;
+  end if;
+end $$;
+
+-- ten minutes of made-up history ending at today's price, so every chart starts with its own shape:
+-- a random walk sized by the table's volatility, with busy and quiet spells and the odd big candle (no patterns)
+create or replace function private.backfill(p_stock text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v numeric; p numeric; n int := 600; w float8 := 0; sig float8; base float8; z float8; ws float8[] := '{}';
+begin
+  select vol, price into v, p from stocks where id = p_stock;
+  delete from ticks where stock_id = p_stock;
+  base := 0.0011 * v; sig := base;
+  for i in 1..n loop
+    z := (random() + random() + random() + random() - 2) * 1.73;           -- roughly normal
+    if random() < 0.01 then z := z * 4; end if;                             -- the odd big candle
+    sig := 0.97 * sig + 0.03 * base * (1 + 2.5 * abs(z));                   -- busy spells and quiet spells
+    w := w + sig * z;
+    ws := ws || w;
+  end loop;
+  insert into ticks (stock_id, price, fair, volume, at)
+  select p_stock, greatest(0.5, round((p * exp(ws[i] - ws[n]))::numeric, 2)), p,
+         0, now() - (n - i) * interval '1 second'
+  from generate_series(1, n) i;
+  update stocks s set high = greatest(s.high, t.hi), low = least(s.low, t.lo), open = t.first
+  from (select max(price) hi, min(price) lo, (array_agg(price order by id))[1] first from ticks where stock_id = p_stock) t
+  where s.id = p_stock;
+end $$;
+
+-- ---------------------------------------------------------------- listing (IPO)
+create or replace function private.list(p_name text, p_by uuid) returns numeric
+language plpgsql security definer set search_path = public as $$
+declare cols text[]; p numeric;
+begin
+  select array_agg(column_name::text order by ordinal_position) into cols
+  from information_schema.columns where table_schema = 'sandbox' and table_name = p_name;
+  p := round((40 + 8 * array_length(cols, 1) + random() * 20)::numeric, 2);
+  insert into stocks (id, sym, cols, profile, base, fair, price, open, high, low, listed_by, vol)
+  values (p_name, '$' || upper(p_name), cols,
+    format(private.pick(array[
+      '%s here. %s columns, zero commitments. Looking for someone to reference me.',
+      '%s, %s columns, great primary key. Swipe right if you have a matching _id.',
+      'Hi, I''m %s. %s columns of pure potential. Not looking for anything nullable.',
+      '%s (%s cols). My ex was a CSV file. Ready for something relational.'
+    ]), p_name, array_length(cols, 1)),
+    p, p, p, p, p, p, p_by, round((0.6 + random() * 1.8)::numeric, 2))
+  on conflict (id) do nothing;
+  perform private.backfill(p_name);
+  return p;
+end $$;
+
+create or replace function public.list_table(p_name text, p_cols text[]) returns void
+language plpgsql security definer set search_path = public as $$
+declare me players; c text; ddl text := 'id bigint generated always as identity primary key'; p numeric;
+begin
+  select * into me from players where id = auth.uid();
+  if me.id is null then raise exception 'join first'; end if;
+  p_name := lower(trim(p_name));
+  if p_name !~ '^[a-z][a-z0-9_]{1,23}$' then raise exception 'name: 2-24 chars, a-z 0-9 _'; end if;
+  if exists (select 1 from information_schema.tables where table_schema = 'sandbox' and table_name = p_name) then raise exception '% is already listed', p_name; end if;
+  if (select count(*) from stocks) >= (select max_tables from market) then raise exception 'the exchange is full'; end if;
+  if me.last_ipo_at is not null then raise exception 'one listing per player'; end if;
+  if me.cash < 250 then raise exception 'listing costs 250 coins; you have %', round(me.cash); end if;
+  if coalesce(array_length(p_cols, 1), 0) not between 1 and 8 then raise exception '1 to 8 columns'; end if;
+  foreach c in array p_cols loop
+    c := lower(trim(c));
+    if c !~ '^[a-z][a-z0-9_]{0,30}$' or c = 'id' then raise exception 'bad column name: %', c; end if;
+    ddl := ddl || format(', %I %s', c, case when c like '%\_id' then 'bigint' else 'text' end);
+  end loop;
+  execute format('create table sandbox.%I (%s)', p_name, ddl);
+  p := private.list(p_name, me.id);
+  update players set last_ipo_at = now(), cash = cash - 250 where id = me.id;  -- listing fee
+  insert into holdings (player_id, stock_id, qty, avg) values (me.id, p_name, 5, p);
+  perform private.news('ipo', array[p_name], format('IPO: @%s paid 250 to list $%s (%s). Opens at %s. Founder gets 5 shares.',
+    me.name, upper(p_name), array_to_string(p_cols, ' · '), p));
+end $$;
+
+-- ---------------------------------------------------------------- players and trading
+create or replace function public.join_game(p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'sign in first'; end if;
+  insert into players (id, name) values (auth.uid(), left(trim(p_name), 20))
+  on conflict (id) do update set name = excluded.name;
+end $$;
+
+-- qty > 0 buys, qty < 0 sells. Impact is bigger for quiet (low-volume) tables.
+create or replace function public.trade(p_stock text, p_qty int) returns void
+language plpgsql security definer set search_path = public as $$
+declare me players; px numeric; h holdings; v5 numeric;
+begin
+  if p_qty = 0 or abs(p_qty) > 50 then raise exception 'qty must be 1..50'; end if;
+  select * into me from players where id = auth.uid() for update;
+  if me.id is null then raise exception 'join first'; end if;
+  if (select status from market) <> 'open' then raise exception 'market closed'; end if;
+  select price into px from stocks where id = p_stock for update;
+  if px is null then raise exception 'unknown stock'; end if;
+  select * into h from holdings where player_id = me.id and stock_id = p_stock;
+  if p_qty > 0 then
+    if me.cash < px * p_qty then raise exception 'not enough cash'; end if;
+    update players set cash = cash - px * p_qty where id = me.id;
+    insert into holdings (player_id, stock_id, qty, avg) values (me.id, p_stock, p_qty, px)
+    on conflict (player_id, stock_id) do update
+      set avg = round((holdings.avg * holdings.qty + px * p_qty) / (holdings.qty + p_qty), 2), qty = holdings.qty + p_qty;
+  else
+    if coalesce(h.qty, 0) < -p_qty then raise exception 'not enough shares'; end if;
+    update players set cash = cash + px * (-p_qty) where id = me.id;
+    update holdings set qty = qty + p_qty where player_id = me.id and stock_id = p_stock;
+  end if;
+  insert into trades (player_id, who, stock_id, side, qty, price)
+  values (me.id, me.name, p_stock, case when p_qty > 0 then 'BUY' else 'SELL' end, abs(p_qty), px);
+  select coalesce(sum(qty), 0) into v5 from trades where stock_id = p_stock and at > now() - interval '5 minutes';
+  perform private.move(p_stock, (sign(p_qty) * least(0.15, 0.012 * abs(p_qty) / (1 + v5 / 100)))::numeric, abs(p_qty));
+end $$;
+
+-- ---------------------------------------------------------------- marriages
+create or replace function private.marry(p_a text, p_b text) returns void
+language plpgsql security definer set search_path = public as $$
+declare pr pairs; cname text; stmt text; ok boolean := false;
+begin
+  select * into pr from pairs where a = p_a and b = p_b;
+  if pr.fk_from is not null then
+    cname := format('fkx_%s_%s', pr.fk_from, pr.fk_col);
+    stmt := format('ALTER TABLE sandbox.%I ADD CONSTRAINT %I FOREIGN KEY (%I) REFERENCES sandbox.%I (id);', pr.fk_from, cname, pr.fk_col, pr.fk_to);
+    begin execute stmt; ok := true; exception when others then ok := false; end;
+  else
+    stmt := format('-- %s and %s married for love: no shared key column. Suggested join table: %s_%s.', pr.a, pr.b, pr.a, pr.b);
+  end if;
+  insert into marriages (a, b, fk_from, fk_to, constraint_name, sql, applied) values (pr.a, pr.b, pr.fk_from, pr.fk_to, cname, stmt, ok);
+  update pairs set status = 'married', love_at_marriage = love, married_at = now() where a = p_a and b = p_b;
+  update stocks set marriages = marriages + 1, orphan_since = null, orphan_warned = false where id in (pr.a, pr.b);
+  if ok then update stocks set refs = refs + 1 where id = pr.fk_to; end if;
+  perform private.recompute_fair(pr.a); perform private.recompute_fair(pr.b);
+  perform private.move(pr.a, 0.08, 0); perform private.move(pr.b, 0.08, 0);
+  perform private.news('marriage', array[pr.a, pr.b], case when ok
+    then format(private.pick(array[
+      'MARRIAGE: %s now references %s. Real foreign key created. Fair value +20%% for both.',
+      'Wedding bells: %s and %s tie the knot. Guests report excellent referential integrity. +20%% fair.',
+      '%s ♥ %s. Analysts: "the most predictable relationship in SQL history." +20%% fair.'
+    ]), pr.fk_from, pr.fk_to)
+    else format('MARRIAGE: %s and %s married for love. No shared key, so no FK, but the market approves. +20%% fair.', pr.a, pr.b) end);
+end $$;
+
+create or replace function private.divorce(p_a text, p_b text) returns void
+language plpgsql security definer set search_path = public as $$
+declare m marriages;
+begin
+  select * into m from marriages where a = p_a and b = p_b and divorced_at is null order by id desc limit 1;
+  if m.applied then
+    begin execute format('ALTER TABLE sandbox.%I DROP CONSTRAINT IF EXISTS %I', m.fk_from, m.constraint_name);
+    exception when others then null; end;
+    update stocks set refs = greatest(0, refs - 1) where id = m.fk_to;
+  end if;
+  update marriages set divorced_at = now() where id = m.id;
+  update pairs set status = 'single', love = 0, yes = 0, no = 0, love_at_marriage = null where a = p_a and b = p_b;
+  update stocks set marriages = greatest(0, marriages - 1) where id in (p_a, p_b);
+  update stocks set orphan_since = now() where id in (p_a, p_b) and marriages = 0;
+  perform private.recompute_fair(p_a); perform private.recompute_fair(p_b);
+  perform private.move(p_a, -0.25, 0); perform private.move(p_b, -0.25, 0);
+  perform private.news('divorce', array[p_a, p_b], format(private.pick(array[
+    'DIVORCE: %s and %s split. "%s never respected my constraints," says a source. −25%%.',
+    'DIVORCE: %s drops %s after the room loses faith. Lawyers fight over the join table. −25%%.'
+  ]), p_a, p_b, p_b));
+end $$;
+
+-- one vote on a pair; p_player null = a bot
+create or replace function private.vote(p_player uuid, x text, y text, p_yes boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare va text := least(x, y); vb text := greatest(x, y); fk record; pr pairs; need int;
+begin
+  if va = vb or (select count(*) from stocks where id in (va, vb)) < 2 then raise exception 'unknown pair'; end if;
+  if p_player is not null then
+    if exists (select 1 from swipes s where s.player_id = p_player and s.a = va and s.b = vb and s.at > now() - interval '3 minutes') then
+      raise exception 'you voted on this pair recently';
+    end if;
+    insert into swipes (player_id, a, b, vote, at) values (p_player, va, vb, p_yes, now())
+    on conflict (player_id, a, b) do update set vote = excluded.vote, at = now();
+  end if;
+  if not exists (select 1 from pairs p where p.a = va and p.b = vb) then
+    select * into fk from private.fk_for(va, vb);
+    insert into pairs (a, b, fk_from, fk_col, fk_to, compat)
+    values (va, vb, fk.fk_from, fk.fk_col, fk.fk_to,
+      case when fk.fk_from is not null then 85 + floor(random() * 15) else 5 + floor(random() * 40) end);
+  end if;
+  update pairs p set yes = p.yes + p_yes::int, no = p.no + (not p_yes)::int,
+    love = p.love + case when p_yes then 1 else -1 end, updated_at = now()
+  where p.a = va and p.b = vb returning * into pr;
+  perform private.move(va, case when p_yes then 0.003 else -0.003 end, 0);
+  perform private.move(vb, case when p_yes then 0.003 else -0.003 end, 0);
+  need := (select marry_votes from market);
+  if pr.status = 'single' and pr.love >= need and pr.yes >= 0.7 * (pr.yes + pr.no) then
+    perform private.marry(va, vb);
+  elsif pr.status = 'married' and pr.love <= pr.love_at_marriage - 8 then
+    perform private.divorce(va, vb);
+  end if;
+end $$;
+
+create or replace function public.swipe(p_a text, p_b text, p_yes boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from players where id = auth.uid()) then raise exception 'join first'; end if;
+  perform private.vote(auth.uid(), p_a, p_b, p_yes);
+end $$;
+
+create or replace function public.vote_news(p_news bigint, p_believe boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare n news; s text;
+begin
+  if auth.uid() is null then raise exception 'sign in first'; end if;
+  insert into news_votes (news_id, player_id) values (p_news, auth.uid()) on conflict do nothing;
+  if not found then return; end if;
+  update news set believe = believe + p_believe::int, doubt = doubt + (not p_believe)::int where id = p_news returning * into n;
+  foreach s in array n.syms loop
+    perform private.move(s, case when p_believe then 0.01 else -0.01 end, 0);
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------- chaos
+create or replace function private.chaos(p_kind text) returns void
+language plpgsql security definer set search_path = public as $$
+declare s record; victim text; names text[] := '{}';
+begin
+  if p_kind = 'blockchain' then
+    select id into victim from stocks order by random() limit 1;
+    perform private.move(victim, 0.5, 0);
+    perform private.news('chaos', array[victim], format('BREAKING: CEO says "put $%s on the blockchain". +50%%. Nobody knows what that means.', upper(victim)));
+  elsif p_kind = 'gdpr' then
+    for s in select id from stocks where cols && array['email', 'name', 'user_id', 'address', 'phone'] order by random() limit 3 loop
+      perform private.move(s.id, private.jitter(-0.25), 0); names := names || s.id;
+    end loop;
+    perform private.news('chaos', names, format('CHAOS: GDPR audit finds personal data in %s. About −25%%. Legal is "looking into it".', coalesce(array_to_string(names, ', '), 'none')));
+    if array_length(names, 1) > 0 then
+      perform private.news('excuse', array[names[1]], format(private.pick(array[
+        'PRESS RELEASE: %s says the emails were "decorative".',
+        'PRESS RELEASE: %s insists every user consented by scrolling.',
+        'PRESS RELEASE: %s has renamed the column to not_email and considers the matter closed.'
+      ]), names[1]));
+    end if;
+  elsif p_kind = 'n_plus_one' then
+    select id into victim from stocks order by refs desc, volume desc limit 1;
+    perform private.move(victim, -0.2, 0);
+    perform private.news('chaos', array[victim], format('CHAOS: N+1 query found in $%s. 4,001 queries to load one page. −20%%. The ORM pleads the fifth.', upper(victim)));
+  elsif p_kind = 'index' then
+    for s in select id from stocks order by random() limit 2 loop
+      perform private.move(s.id, private.jitter(0.2), 0); names := names || s.id;
+    end loop;
+    perform private.news('chaos', names, format('GOOD NEWS: someone finally added an index on %s. +20%%. Queries go brrr.', array_to_string(names, ' and ')));
+  elsif p_kind = 'cascade' then
+    for s in select id from stocks where marriages > 0 order by random() limit 3 loop
+      perform private.move(s.id, private.jitter(-0.2), 0); names := names || s.id;
+    end loop;
+    perform private.news('chaos', names, case when array_length(names, 1) > 0
+      then format('CHAOS: intern discovers ON DELETE CASCADE on %s. About −20%%. Commitment has consequences.', array_to_string(names, ', '))
+      else 'CHAOS: intern discovers ON DELETE CASCADE. Luckily nobody is married. Singles market celebrates.' end);
+  elsif p_kind = 'delete' then
+    for s in select id from stocks order by random() limit 2 + floor(random() * 3)::int loop
+      perform private.move(s.id, private.jitter(-0.40), 0); names := names || s.id;
+    end loop;
+    victim := names[1];
+    perform private.news('chaos', names, format('CHAOS: intern ran DELETE without WHERE on %s. They crash about 40%%. Prices drift back to fair value.', array_to_string(names, ', ')));
+    perform private.news('excuse', array[victim], format(private.pick(array[
+      'PRESS RELEASE: %s denies all involvement, says the rows "were like that when we got here."',
+      'PRESS RELEASE: %s blames the ORM, the intern and Mercury in retrograde, in that order.',
+      'PRESS RELEASE: %s assures investors the data is "eventually consistent" and will come back.'
+    ]), victim));
+  elsif p_kind = 'prod_down' then
+    for s in select id from stocks order by random() limit 2 + floor(random() * 2)::int loop
+      perform private.move(s.id, private.jitter(-0.30), 0); names := names || s.id;
+    end loop;
+    victim := names[1];
+    perform private.news('chaos', names, format('CHAOS: prod is down for %s. About −30%%. On-call engineer last seen "getting coffee".', array_to_string(names, ', ')));
+    perform private.news('excuse', array[victim], format(private.pick(array[
+      'PRESS RELEASE: %s says it was "a planned outage" that nobody planned.',
+      'PRESS RELEASE: %s insists it works on its machine.',
+      'PRESS RELEASE: %s blames a missing index and a full moon.'
+    ]), victim));
+  elsif p_kind = 'migration' then
+    for s in select id, marriages from stocks order by random() limit 3 + floor(random() * 2)::int loop
+      perform private.move(s.id, private.jitter(case when s.marriages > 0 then 0.15 else -0.15 end), 0); names := names || s.id;
+    end loop;
+    perform private.news('chaos', names, format('MIGRATION DAY for %s: married ones +15%%, single ones −15%%. Normalisation pays.', array_to_string(names, ', ')));
+  else
+    raise exception 'unknown event';
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------- the heartbeat: once a second (pg_cron, or any client; it runs at most every 0.9 s)
+create or replace function public.tick() returns boolean
+language plpgsql security definer set search_path = public as $$
+declare s record; m market; q int; v30 numeric; v5 numeric; x text; y text; fk record; up boolean; jump numeric;
+begin
+  update market set last_tick = now() where id = 1 and last_tick < now() - interval '0.9 seconds' returning * into m;
+  if m.id is null or m.status <> 'open' then return false; end if;
+
+  for s in select id from stocks loop perform private.recompute_fair(s.id); end loop;
+
+  -- each table's mood wanders on its own (a trend that fades), scaled by how wild the table is
+  update stocks set drift = round((drift * 0.95 + (random() - 0.5) * 0.0003 * vol)::numeric, 6) where true;
+  -- pull toward fair (about 5% of the gap every 5 s) + mood + a wiggle sized by personality
+  for s in select id, price, fair, vol, drift from stocks loop
+    perform private.move(s.id, (0.0102 * (s.fair / s.price - 1) + s.drift
+      + (random() + random() + random() + random() - 2) * 0.0019 * s.vol)::numeric, 0);
+  end loop;
+
+  -- rumors: now and then one table jumps on its own
+  for s in select id, vol from stocks where random() < 0.0008 loop
+    up := random() < 0.5;
+    jump := least(0.12, (0.03 + random() * 0.04) * s.vol);
+    perform private.move(s.id, case when up then jump else -jump end, 0);
+    perform private.news('rumor', array[s.id], format(case when up then private.pick(array[
+      'RUMOR: $%s is about to get a composite index. Up %s%%.',
+      'RUMOR: $%s spotted at a JOIN with a much bigger table. Up %s%%.',
+      'RUMOR: a FAANG company is migrating to $%s. Up %s%%.',
+      'RUMOR: $%s passed code review on the first try. Up %s%%.'
+    ]) else private.pick(array[
+      'RUMOR: $%s stores passwords in plain text. Down %s%%.',
+      'RUMOR: $%s has a NULL in its primary key. Down %s%%.',
+      'RUMOR: $%s is secretly a spreadsheet. Down %s%%.',
+      'RUMOR: $%s uses SELECT * in production. Down %s%%.'
+    ]) end, upper(s.id), round(jump * 100)));
+  end loop;
+
+  -- bots: trade toward fair value, and swipe (mostly yes on pairs that share a key)
+  for i in 1..m.bot_level loop
+    continue when random() > 0.2;  -- about one bot action per level every 5 s
+    select id, price, fair into s from stocks order by random() limit 1;
+    if s.id is not null then
+      q := 1 + floor(random() * 4);
+      if (s.price < s.fair and random() < 0.65) or (s.price >= s.fair and random() < 0.35) then
+        insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'BUY', q, s.price);
+        perform private.move(s.id, 0.004 * q, q);
+      else
+        insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'SELL', q, s.price);
+        perform private.move(s.id, -0.004 * q, q);
+      end if;
+    end if;
+    select s1.id, s2.id into x, y from stocks s1, stocks s2 where s1.id < s2.id order by random() limit 1;
+    if x is not null then
+      select * into fk from private.fk_for(x, y);
+      perform private.vote(null, x, y, random() < case when fk.fk_from is not null then 0.75 else 0.3 end);
+    end if;
+  end loop;
+
+  -- volume spikes
+  for s in select id, last_spike_at from stocks loop
+    select coalesce(sum(qty) filter (where at > now() - interval '30 seconds'), 0), coalesce(sum(qty), 0)
+      into v30, v5 from trades where stock_id = s.id and at > now() - interval '5 minutes';
+    if v30 >= 10 and v30 >= 3 * (v5 / 10) and (s.last_spike_at is null or s.last_spike_at < now() - interval '60 seconds') then
+      perform private.move(s.id, 0.05, 0);
+      update stocks set last_spike_at = now() where id = s.id;
+      perform private.news('spike', array[s.id], format('VOLUME SPIKE: analysts notice $%s (%s shares in 30 s). +5%%.', upper(s.id), v30));
+    end if;
+  end loop;
+
+  -- orphan warnings
+  for s in select id from stocks where marriages = 0 and not orphan_warned and orphan_since < now() - interval '2 minutes' loop
+    update stocks set orphan_warned = true where id = s.id;
+    perform private.news('orphan', array[s.id], format('ORPHAN WATCH: $%s has no relationships. Fair value now falls 2%% a minute until someone marries it.', upper(s.id)));
+  end loop;
+
+  -- chaos every 90 to 150 s
+  if now() >= m.next_chaos_at then
+    perform private.chaos(private.pick(array['delete', 'prod_down', 'migration', 'blockchain', 'gdpr', 'n_plus_one', 'index', 'cascade']));
+    update market set next_chaos_at = now() + make_interval(secs => 90 + floor(random() * 60)) where id = 1;
+  end if;
+
+  delete from ticks where at < now() - interval '30 minutes';
+  return true;
+end $$;
+
+-- ---------------------------------------------------------------- host
+create or replace function public.host_event(p_pin text, p_kind text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform private.check_pin(p_pin);
+  perform private.chaos(p_kind);
+  update market set next_chaos_at = now() + interval '2 minutes' where id = 1;
+end $$;
+
+create or replace function public.host_config(p_pin text, p_marry_votes int, p_bot_level int) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform private.check_pin(p_pin);
+  update market set marry_votes = greatest(1, p_marry_votes), bot_level = least(5, greatest(0, p_bot_level)) where id = 1;
+end $$;
+
+create or replace function public.host_reveal(p_pin text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform private.check_pin(p_pin);
+  update market set status = case when revealed then 'open' else 'closed' end, revealed = not revealed where id = 1;
+end $$;
+
+create or replace function private.seed() returns void
+language plpgsql security definer set search_path = public as $$
+declare t text;
+begin
+  for t in select table_name from information_schema.tables where table_schema = 'sandbox' order by table_name loop
+    perform private.list(t, null);
+  end loop;
+  perform private.news('info', '{}', 'MARKET OPEN: tables are stocks. Buy, sell, swipe to marry tables, list your own. Scan the QR to play.');
+end $$;
+
+create or replace function public.host_reset(p_pin text) returns void
+language plpgsql security definer set search_path = public as $$
+declare m marriages; t text;
+begin
+  perform private.check_pin(p_pin);
+  for m in select * from marriages where applied and divorced_at is null loop
+    begin execute format('ALTER TABLE sandbox.%I DROP CONSTRAINT IF EXISTS %I', m.fk_from, m.constraint_name);
+    exception when others then null; end;
+  end loop;
+  for t in select id from stocks where listed_by is not null loop
+    execute format('drop table if exists sandbox.%I', t);
+  end loop;
+  truncate news_votes, news, swipes, pairs, marriages, trades, ticks, holdings, players, stocks restart identity cascade;
+  update market set status = 'open', revealed = false, next_chaos_at = now() + interval '2 minutes' where id = 1;
+  perform private.seed();
+end $$;
+
+-- ---------------------------------------------------------------- grants, realtime, schedule, seed
+revoke all on all functions in schema private from public, anon, authenticated;
+revoke all on function public.join_game(text), public.trade(text, int), public.swipe(text, text, boolean),
+  public.vote_news(bigint, boolean), public.list_table(text, text[]) from public, anon;
+grant execute on function public.join_game(text), public.trade(text, int), public.swipe(text, text, boolean),
+  public.vote_news(bigint, boolean), public.list_table(text, text[]) to authenticated;
+grant execute on function public.tick(), public.host_event(text, text), public.host_config(text, int, int),
+  public.host_reveal(text), public.host_reset(text) to anon, authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['market','stocks','players','holdings','trades','pairs','marriages','news'] loop
+    begin execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object or undefined_object then null; end;
+  end loop;
+end $$;
+
+-- pg_cron keeps the market moving with no screen open (on Supabase: enable the pg_cron extension)
+do $$
+begin
+  create extension if not exists pg_cron;
+  perform cron.schedule('fkx-tick', '1 seconds', 'select public.tick()');
+exception when others then
+  raise notice 'pg_cron not available; clients drive the tick instead';
+end $$;
+
+select private.seed() where not exists (select 1 from public.stocks);
