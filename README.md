@@ -24,6 +24,7 @@ Live: **https://fkx.vercel.app** (open on a desktop) · phones: **https://fkx.ve
 | URL | Who | What |
 |---|---|---|
 | `/` | Desktop | Landing page: what the game is and how to play; opens the terminal after 5 s. |
+| `/#/vote` | Desktop | Full-screen QR to our Supabase Builder Day voting page |
 | `/#/tv` | Desktop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
 | `/#/tv?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
 | `/#/play` | Phones | Join, TRADE, SWIPE, WALLET (balance, holdings, list your own table), NEWS. The TV shows a QR code to it; a phone opening `/` is sent here. |
@@ -34,12 +35,12 @@ The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle cha
 
 | Rule | Effect |
 |---|---|
-| Fair value | `base × (1 + 0.20·marriages + 0.10·tables referencing it)`; unmarried for 2+ min loses 2% a minute |
+| Fair value | `base × (1 + 0.10·marriages + 0.05·tables referencing it)`; unmarried for 2+ min loses 1% a minute |
 | Every second | price moves ~1% of the way back to fair, plus a mood and a wiggle sized by each table's own volatility |
 | Trade | moves the price at once; small or quiet tables move more |
-| Swipe | MARRY +0.3% and +1 love, NOPE −0.3% and −1 love; 10 net love at ≥70% MARRY = marriage (+20% fair); love falling 8 below that = divorce (FK dropped, −25%) |
+| Swipe | MARRY +0.3% and +1 love, NOPE −0.3% and −1 love; 10 net love at ≥70% MARRY = marriage (+10% fair); love falling 8 below that = divorce (FK dropped, −8%) |
 | IPO | 250 coins, one per player, creates a real table; founder gets 5 shares |
-| Events | rumors, volume spikes, orphan warnings, and chaos every 90–150 s that hits a few tables |
+| Events | rumors (1–5%), volume spikes, orphan warnings, and chaos every 90–150 s that moves a few tables 4–12%, played out over ~10 s like a real sell-off |
 
 ## Host keys (with the PIN)
 

@@ -47,8 +47,9 @@ export default function Landing() {
     for (const t of [...raw.ticks].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
       const a = byStock.get(t.stock_id) ?? []; a.push(t.price); byStock.set(t.stock_id, a);
     }
-    // the most traded table right now
-    const id = [...raw.stocks].sort((a, b) => b.volume - a.volume)[0]?.id ?? [...byStock.keys()][0];
+    // the table with the best run over the window shown (last ~10 minutes): a rising chart sells the game
+    const gain = (xs: number[]) => { const w = xs.slice(-600); return w.length > 60 ? w[w.length - 1] / w[0] : 0; };
+    const id = [...byStock.entries()].sort((a, b) => gain(b[1]) - gain(a[1]))[0]?.[0] ?? '';
     const series = byStock.get(id) ?? [];
     const out: { o: number; h: number; l: number; c: number }[] = [];
     for (let i = 0; i + 10 <= series.length; i += 10) {

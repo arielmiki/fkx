@@ -165,7 +165,7 @@ function SwipeTab({ raw, act }: { raw: Raw; act: Act }) {
         <button className="btn sell big" onClick={() => vote(false)}>✕ NOPE</button>
         <button className="btn buy big" onClick={() => vote(true)}>♥ MARRY</button>
       </div>
-      <div className="dim" style={{ fontSize: 12, textAlign: 'center', lineHeight: 1.5 }}>{need} net votes with 70% MARRY = marriage: fair value +20% for both.<br />Tip: buy before the wedding.</div>
+      <div className="dim" style={{ fontSize: 12, textAlign: 'center', lineHeight: 1.5 }}>{need} net votes with 70% MARRY = marriage: fair value +10% for both.<br />Tip: buy before the wedding.</div>
     </>
   );
 }

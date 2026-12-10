@@ -1,6 +1,7 @@
 -- Foreign Key Exchange ($FKX) v2
 -- Every table is a stock. Price = crowd pressure that fades back to a FAIR VALUE set by relationships.
---   fair = base × (1 + 0.20·marriages + 0.10·references) × orphan factor
+--   fair = base × (1 + 0.10·marriages + 0.05·references) × orphan factor
+--   moves are sized like a real market: news moves a table a few percent, played out over ~10 s, never a cliff
 --   trades push price at once; every second price moves ~1% of the way back to fair (+ a small wiggle)
 --   swipes: ±0.3% and ±1 love; love ≥ marry_votes with ≥70% yes = marriage = a REAL foreign key in `sandbox`
 --   IPO: any player lists one table per game (a real sandbox table) for a 250-coin fee; founder gets 5 shares
@@ -56,10 +57,12 @@ create table if not exists public.stocks (
   orphan_warned boolean not null default false,
   last_spike_at timestamptz,
   vol numeric not null default 1,               -- personality: how wild this table trades (0.6 to 2.4)
+  shock numeric not null default 0,             -- news still to be priced in; released over ~10 s
   drift numeric not null default 0              -- mood: a trend that comes and goes
 );
 alter table public.stocks add column if not exists vol numeric not null default 1;
 alter table public.stocks add column if not exists drift numeric not null default 0;
+alter table public.stocks add column if not exists shock numeric not null default 0;
 update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
 
 create table if not exists public.players (
@@ -190,13 +193,18 @@ begin
   end if;
 end $$;
 
+-- news: queue a move that the heartbeat releases over ~10 seconds (a run of candles, not one cliff)
+create or replace function private.shock(p_stock text, p_pct numeric) returns void
+language sql security definer set search_path = public as
+$$ update stocks set shock = shock + p_pct where id = p_stock $$;
+
 -- fair value from relationships
 create or replace function private.recompute_fair(p_stock text) returns void
 language plpgsql security definer set search_path = public as $$
 begin
-  update stocks set fair = round(base * (1 + 0.20 * marriages + 0.10 * refs) *
+  update stocks set fair = round(base * (1 + 0.10 * marriages + 0.05 * refs) *
     case when marriages = 0 and orphan_since < now() - interval '2 minutes'
-      then greatest(0.4, 1 - 0.02 * extract(epoch from (now() - orphan_since - interval '2 minutes')) / 60)
+      then greatest(0.75, 1 - 0.01 * extract(epoch from (now() - orphan_since - interval '2 minutes')) / 60)
       else 1 end, 2)
   where id = p_stock;
 end $$;
@@ -224,10 +232,10 @@ declare v numeric; p numeric; n int := 600; w float8 := 0; sig float8; base floa
 begin
   select vol, price into v, p from stocks where id = p_stock;
   delete from ticks where stock_id = p_stock;
-  base := 0.0011 * v; sig := base;
+  base := 0.0008 * v; sig := base;
   for i in 1..n loop
     z := (random() + random() + random() + random() - 2) * 1.73;           -- roughly normal
-    if random() < 0.01 then z := z * 4; end if;                             -- the odd big candle
+    if random() < 0.01 then z := z * 2.5; end if;                           -- the odd bigger candle
     sig := 0.97 * sig + 0.03 * base * (1 + 2.5 * abs(z));                   -- busy spells and quiet spells
     w := w + sig * z;
     ws := ws || w;
@@ -324,7 +332,7 @@ begin
   insert into trades (player_id, who, stock_id, side, qty, price)
   values (me.id, me.name, p_stock, case when p_qty > 0 then 'BUY' else 'SELL' end, abs(p_qty), px);
   select coalesce(sum(qty), 0) into v5 from trades where stock_id = p_stock and at > now() - interval '5 minutes';
-  perform private.move(p_stock, (sign(p_qty) * least(0.15, 0.012 * abs(p_qty) / (1 + v5 / 100)))::numeric, abs(p_qty));
+  perform private.move(p_stock, (sign(p_qty) * least(0.05, 0.004 * abs(p_qty) / (1 + v5 / 100)))::numeric, abs(p_qty));
 end $$;
 
 -- ---------------------------------------------------------------- marriages
@@ -345,14 +353,14 @@ begin
   update stocks set marriages = marriages + 1, orphan_since = null, orphan_warned = false where id in (pr.a, pr.b);
   if ok then update stocks set refs = refs + 1 where id = pr.fk_to; end if;
   perform private.recompute_fair(pr.a); perform private.recompute_fair(pr.b);
-  perform private.move(pr.a, 0.08, 0); perform private.move(pr.b, 0.08, 0);
+  perform private.shock(pr.a, 0.04); perform private.shock(pr.b, 0.04);
   perform private.news('marriage', array[pr.a, pr.b], case when ok
     then format(private.pick(array[
-      'MARRIAGE: %s now references %s. Real foreign key created. Fair value +20%% for both.',
-      'Wedding bells: %s and %s tie the knot. Guests report excellent referential integrity. +20%% fair.',
-      '%s ♥ %s. Analysts: "the most predictable relationship in SQL history." +20%% fair.'
+      'MARRIAGE: %s now references %s. Real foreign key created. Fair value +10%% for both.',
+      'Wedding bells: %s and %s tie the knot. Guests report excellent referential integrity. +10%% fair.',
+      '%s ♥ %s. Analysts: "the most predictable relationship in SQL history." +10%% fair.'
     ]), pr.fk_from, pr.fk_to)
-    else format('MARRIAGE: %s and %s married for love. No shared key, so no FK, but the market approves. +20%% fair.', pr.a, pr.b) end);
+    else format('MARRIAGE: %s and %s married for love. No shared key, so no FK, but the market approves. +10%% fair.', pr.a, pr.b) end);
 end $$;
 
 create or replace function private.divorce(p_a text, p_b text) returns void
@@ -370,10 +378,10 @@ begin
   update stocks set marriages = greatest(0, marriages - 1) where id in (p_a, p_b);
   update stocks set orphan_since = now() where id in (p_a, p_b) and marriages = 0;
   perform private.recompute_fair(p_a); perform private.recompute_fair(p_b);
-  perform private.move(p_a, -0.25, 0); perform private.move(p_b, -0.25, 0);
+  perform private.shock(p_a, -0.08); perform private.shock(p_b, -0.08);
   perform private.news('divorce', array[p_a, p_b], format(private.pick(array[
-    'DIVORCE: %s and %s split. "%s never respected my constraints," says a source. −25%%.',
-    'DIVORCE: %s drops %s after the room loses faith. Lawyers fight over the join table. −25%%.'
+    'DIVORCE: %s and %s split. "%s never respected my constraints," says a source. −8%%.',
+    'DIVORCE: %s drops %s after the room loses faith. Lawyers fight over the join table. −8%%.'
   ]), p_a, p_b, p_b));
 end $$;
 
@@ -436,13 +444,13 @@ declare s record; victim text; names text[] := '{}';
 begin
   if p_kind = 'blockchain' then
     select id into victim from stocks order by random() limit 1;
-    perform private.move(victim, 0.5, 0);
-    perform private.news('chaos', array[victim], format('BREAKING: CEO says "put $%s on the blockchain". +50%%. Nobody knows what that means.', upper(victim)));
+    perform private.shock(victim, 0.12);
+    perform private.news('chaos', array[victim], format('BREAKING: CEO says "put $%s on the blockchain". +12%%. Nobody knows what that means.', upper(victim)));
   elsif p_kind = 'gdpr' then
     for s in select id from stocks where cols && array['email', 'name', 'user_id', 'address', 'phone'] order by random() limit 3 loop
-      perform private.move(s.id, private.jitter(-0.25), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(-0.06)); names := names || s.id;
     end loop;
-    perform private.news('chaos', names, format('CHAOS: GDPR audit finds personal data in %s. About −25%%. Legal is "looking into it".', coalesce(array_to_string(names, ', '), 'none')));
+    perform private.news('chaos', names, format('CHAOS: GDPR audit finds personal data in %s. About −6%%. Legal is "looking into it".', coalesce(array_to_string(names, ', '), 'none')));
     if array_length(names, 1) > 0 then
       perform private.news('excuse', array[names[1]], format(private.pick(array[
         'PRESS RELEASE: %s says the emails were "decorative".',
@@ -452,26 +460,26 @@ begin
     end if;
   elsif p_kind = 'n_plus_one' then
     select id into victim from stocks order by refs desc, volume desc limit 1;
-    perform private.move(victim, -0.2, 0);
-    perform private.news('chaos', array[victim], format('CHAOS: N+1 query found in $%s. 4,001 queries to load one page. −20%%. The ORM pleads the fifth.', upper(victim)));
+    perform private.shock(victim, -0.05);
+    perform private.news('chaos', array[victim], format('CHAOS: N+1 query found in $%s. 4,001 queries to load one page. −5%%. The ORM pleads the fifth.', upper(victim)));
   elsif p_kind = 'index' then
     for s in select id from stocks order by random() limit 2 loop
-      perform private.move(s.id, private.jitter(0.2), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(0.05)); names := names || s.id;
     end loop;
-    perform private.news('chaos', names, format('GOOD NEWS: someone finally added an index on %s. +20%%. Queries go brrr.', array_to_string(names, ' and ')));
+    perform private.news('chaos', names, format('GOOD NEWS: someone finally added an index on %s. +5%%. Queries go brrr.', array_to_string(names, ' and ')));
   elsif p_kind = 'cascade' then
     for s in select id from stocks where marriages > 0 order by random() limit 3 loop
-      perform private.move(s.id, private.jitter(-0.2), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(-0.05)); names := names || s.id;
     end loop;
     perform private.news('chaos', names, case when array_length(names, 1) > 0
-      then format('CHAOS: intern discovers ON DELETE CASCADE on %s. About −20%%. Commitment has consequences.', array_to_string(names, ', '))
+      then format('CHAOS: intern discovers ON DELETE CASCADE on %s. About −5%%. Commitment has consequences.', array_to_string(names, ', '))
       else 'CHAOS: intern discovers ON DELETE CASCADE. Luckily nobody is married. Singles market celebrates.' end);
   elsif p_kind = 'delete' then
     for s in select id from stocks order by random() limit 2 + floor(random() * 3)::int loop
-      perform private.move(s.id, private.jitter(-0.40), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(-0.10)); names := names || s.id;
     end loop;
     victim := names[1];
-    perform private.news('chaos', names, format('CHAOS: intern ran DELETE without WHERE on %s. They crash about 40%%. Prices drift back to fair value.', array_to_string(names, ', ')));
+    perform private.news('chaos', names, format('CHAOS: intern ran DELETE without WHERE on %s. They drop about 10%%. Prices drift back to fair value.', array_to_string(names, ', ')));
     perform private.news('excuse', array[victim], format(private.pick(array[
       'PRESS RELEASE: %s denies all involvement, says the rows "were like that when we got here."',
       'PRESS RELEASE: %s blames the ORM, the intern and Mercury in retrograde, in that order.',
@@ -479,10 +487,10 @@ begin
     ]), victim));
   elsif p_kind = 'prod_down' then
     for s in select id from stocks order by random() limit 2 + floor(random() * 2)::int loop
-      perform private.move(s.id, private.jitter(-0.30), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(-0.08)); names := names || s.id;
     end loop;
     victim := names[1];
-    perform private.news('chaos', names, format('CHAOS: prod is down for %s. About −30%%. On-call engineer last seen "getting coffee".', array_to_string(names, ', ')));
+    perform private.news('chaos', names, format('CHAOS: prod is down for %s. About −8%%. On-call engineer last seen "getting coffee".', array_to_string(names, ', ')));
     perform private.news('excuse', array[victim], format(private.pick(array[
       'PRESS RELEASE: %s says it was "a planned outage" that nobody planned.',
       'PRESS RELEASE: %s insists it works on its machine.',
@@ -490,9 +498,9 @@ begin
     ]), victim));
   elsif p_kind = 'migration' then
     for s in select id, marriages from stocks order by random() limit 3 + floor(random() * 2)::int loop
-      perform private.move(s.id, private.jitter(case when s.marriages > 0 then 0.15 else -0.15 end), 0); names := names || s.id;
+      perform private.shock(s.id, private.jitter(case when s.marriages > 0 then 0.04 else -0.04 end)); names := names || s.id;
     end loop;
-    perform private.news('chaos', names, format('MIGRATION DAY for %s: married ones +15%%, single ones −15%%. Normalisation pays.', array_to_string(names, ', ')));
+    perform private.news('chaos', names, format('MIGRATION DAY for %s: married ones +4%%, single ones −4%%. Normalisation pays.', array_to_string(names, ', ')));
   else
     raise exception 'unknown event';
   end if;
@@ -511,16 +519,17 @@ begin
   -- each table's mood wanders on its own (a trend that fades), scaled by how wild the table is
   update stocks set drift = round((drift * 0.95 + (random() - 0.5) * 0.0003 * vol)::numeric, 6) where true;
   -- pull toward fair (about 5% of the gap every 5 s) + mood + a wiggle sized by personality
-  for s in select id, price, fair, vol, drift from stocks loop
-    perform private.move(s.id, (0.0102 * (s.fair / s.price - 1) + s.drift
-      + (random() + random() + random() + random() - 2) * 0.0019 * s.vol)::numeric, 0);
+  for s in select id, price, fair, vol, drift, shock from stocks loop
+    perform private.move(s.id, (0.0102 * (s.fair / s.price - 1) + s.drift + 0.25 * s.shock
+      + (random() + random() + random() + random() - 2) * 0.0014 * s.vol)::numeric, 0);
   end loop;
+  update stocks set shock = case when abs(shock) < 0.0005 then 0 else round(shock * 0.75, 6) end where shock <> 0;
 
   -- rumors: now and then one table jumps on its own
   for s in select id, vol from stocks where random() < 0.0008 loop
     up := random() < 0.5;
-    jump := least(0.12, (0.03 + random() * 0.04) * s.vol);
-    perform private.move(s.id, case when up then jump else -jump end, 0);
+    jump := least(0.05, (0.01 + random() * 0.02) * s.vol);
+    perform private.shock(s.id, case when up then jump else -jump end);
     perform private.news('rumor', array[s.id], format(case when up then private.pick(array[
       'RUMOR: $%s is about to get a composite index. Up %s%%.',
       'RUMOR: $%s spotted at a JOIN with a much bigger table. Up %s%%.',
@@ -542,10 +551,10 @@ begin
       q := 1 + floor(random() * 4);
       if (s.price < s.fair and random() < 0.65) or (s.price >= s.fair and random() < 0.35) then
         insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'BUY', q, s.price);
-        perform private.move(s.id, 0.004 * q, q);
+        perform private.move(s.id, 0.0015 * q, q);
       else
         insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'SELL', q, s.price);
-        perform private.move(s.id, -0.004 * q, q);
+        perform private.move(s.id, -0.0015 * q, q);
       end if;
     end if;
     select s1.id, s2.id into x, y from stocks s1, stocks s2 where s1.id < s2.id order by random() limit 1;
@@ -560,16 +569,16 @@ begin
     select coalesce(sum(qty) filter (where at > now() - interval '30 seconds'), 0), coalesce(sum(qty), 0)
       into v30, v5 from trades where stock_id = s.id and at > now() - interval '5 minutes';
     if v30 >= 10 and v30 >= 3 * (v5 / 10) and (s.last_spike_at is null or s.last_spike_at < now() - interval '60 seconds') then
-      perform private.move(s.id, 0.05, 0);
+      perform private.shock(s.id, 0.02);
       update stocks set last_spike_at = now() where id = s.id;
-      perform private.news('spike', array[s.id], format('VOLUME SPIKE: analysts notice $%s (%s shares in 30 s). +5%%.', upper(s.id), v30));
+      perform private.news('spike', array[s.id], format('VOLUME SPIKE: analysts notice $%s (%s shares in 30 s). +2%%.', upper(s.id), v30));
     end if;
   end loop;
 
   -- orphan warnings
   for s in select id from stocks where marriages = 0 and not orphan_warned and orphan_since < now() - interval '2 minutes' loop
     update stocks set orphan_warned = true where id = s.id;
-    perform private.news('orphan', array[s.id], format('ORPHAN WATCH: $%s has no relationships. Fair value now falls 2%% a minute until someone marries it.', upper(s.id)));
+    perform private.news('orphan', array[s.id], format('ORPHAN WATCH: $%s has no relationships. Fair value now falls 1%% a minute until someone marries it.', upper(s.id)));
   end loop;
 
   -- chaos every 90 to 150 s
