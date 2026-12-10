@@ -113,7 +113,9 @@ for (const [shock, heat] of [[0, 1], [0.1, 1], [-0.1, 1], [0, 0.5], [0, 2.2]]) {
     const px = Math.round((hb + (ha - hb) * (0.1 + Math.random() * 0.8)) * 100) / 100;
     const n = 1 + Math.floor(Math.random() * 3);
     const before = await v();
-    if (Math.random() < 0.5) { await t.place(2, st, 'sell', px, n); await t.trade(4, st, n); }
+    // pick a direction both sides can cover (an order whose owner cannot cover is rightly cancelled, see test 6)
+    const aSells = (await t.held(2, st)) >= n && (Math.random() < 0.5 || (await t.held(4, st)) < n);
+    if (aSells) { await t.place(2, st, 'sell', px, n); await t.trade(4, st, n); }
     else { await t.place(2, st, 'buy', px, n); await t.trade(4, st, -n); }
     if ((await v()) > before + 1e-9) rose = true;
   }
