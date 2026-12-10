@@ -54,7 +54,6 @@ export default function Terminal() {
     ['v', `VOTES ${cfg.marry_votes}`, 'amb', () => host.config(cfg.marry_votes === 10 ? 3 : cfg.marry_votes === 3 ? 5 : 10, cfg.bot_level)],
     ['b', `BOTS ${cfg.bot_level}`, 'amb', () => host.config(cfg.marry_votes, (cfg.bot_level + 1) % 4)],
     ['9', cfg.revealed ? 'REOPEN' : 'REVEAL SQL', 'cya', host.reveal],
-    ['0', 'RESET', 'dim', host.reset],
   ] : [];
   const toggleSound = () => { setMuted(sound); setSound(!sound); if (!sound) play('buy'); };
 

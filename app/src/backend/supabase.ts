@@ -109,7 +109,6 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
       event: (kind: EventKind) => rpc('host_event', { p_pin: pin, p_kind: kind }),
       config: (v, b) => rpc('host_config', { p_pin: pin, p_marry_votes: v, p_bot_level: b }),
       reveal: () => rpc('host_reveal', { p_pin: pin }),
-      reset: () => rpc('host_reset', { p_pin: pin }),
     } : null,
   };
   holder.api = api;

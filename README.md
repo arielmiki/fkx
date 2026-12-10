@@ -48,7 +48,7 @@ The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle cha
 
 ## Host keys (with the PIN)
 
-`3` DELETE without WHERE · `4` prod down · `5` migration day · `6` blockchain · `7` GDPR audit · `8` cascade · `V` marriage threshold · `B` bot level · `9` reveal the migration SQL · `0` reset · `S` sound · `C` chart layout
+`3` DELETE without WHERE · `4` prod down · `5` migration day · `6` blockchain · `7` GDPR audit · `8` cascade · `V` marriage threshold · `B` bot level · `9` reveal the migration SQL · `S` sound · `C` chart layout
 
 ## Run it
 

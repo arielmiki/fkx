@@ -76,7 +76,6 @@ export function createDemo(): Backend {
       event: (kind: EventKind) => call('select public.host_event($1, $2)', [pin, kind]),
       config: (v, b) => call('select public.host_config($1, $2, $3)', [pin, v, b]),
       reveal: () => call('select public.host_reveal($1)', [pin]),
-      reset: () => call('select public.host_reset($1)', [pin]),
     },
   };
 }

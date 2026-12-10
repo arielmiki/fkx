@@ -942,7 +942,9 @@ grant execute on function public.join_game(text), public.trade(text, int), publi
   public.place_order(text, text, numeric, int), public.cancel_order(bigint) to authenticated;
 grant execute on function public.book(text, int) to anon, authenticated;
 grant execute on function public.tick(), public.host_event(text, text), public.host_config(text, int, int),
-  public.host_reveal(text), public.host_reset(text) to anon, authenticated;
+  public.host_reveal(text) to anon, authenticated;
+-- no reset from any screen (owner's call, 10 Dec 2026): only the database owner can run host_reset, from SQL
+revoke all on function public.host_reset(text) from public, anon, authenticated;
 
 do $$
 declare t text;

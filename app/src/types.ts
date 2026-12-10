@@ -51,6 +51,5 @@ export interface Backend {
     event(kind: EventKind): Promise<void>;
     config(marryVotes: number, botLevel: number): Promise<void>;
     reveal(): Promise<void>;
-    reset(): Promise<void>;
   } | null;
 }
