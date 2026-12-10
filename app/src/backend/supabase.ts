@@ -50,7 +50,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     const [market, stocks, players, holdings, trades, pairs, marriages, news, mySwipes, votes] = await Promise.all([
       must(sb.from('market').select('*').single()),
       must(sb.from('stocks').select('*').order('id')),
-      must(sb.from('players').select('id,name,cash,last_ipo_at')),
+      must(sb.from('players').select('id,name,cash,last_ipo_at,bot')),
       must(sb.from('holdings').select('*').gt('qty', 0)),
       must(sb.from('trades').select('*').order('id', { ascending: false }).limit(60)),
       must(sb.from('pairs').select('*')),

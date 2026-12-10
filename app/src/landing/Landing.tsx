@@ -41,6 +41,7 @@ export default function Landing() {
   const stocks = raw?.stocks ?? [];
   const tape = stocks.length ? [...stocks, ...stocks] : [];
   // the backdrop: the most active table's real last minutes, drawn as faint candles
+  const histKey = (raw?.ticks.length ?? 0) >= 2000 ? 'ready' : raw?.ticks.length;
   const hero = useMemo(() => {
     if (!raw?.ticks.length) return { id: '', candles: [] as { o: number; h: number; l: number; c: number }[] };
     const byStock = new Map<string, number[]>();
@@ -57,7 +58,8 @@ export default function Landing() {
       out.push({ o: w[0], h: Math.max(...w), l: Math.min(...w), c: w[w.length - 1] });
     }
     return { id, candles: out.slice(-60) };
-  }, [raw ? 'ready' : 'wait']); // eslint-disable-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [histKey]); // recompute while the history loads, then hold still
   const heroStock = stocks.find((x) => x.id === hero.id);
 
   return (

@@ -63,6 +63,8 @@ create table if not exists public.stocks (
 alter table public.stocks add column if not exists vol numeric not null default 1;
 alter table public.stocks add column if not exists drift numeric not null default 0;
 alter table public.stocks add column if not exists shock numeric not null default 0;
+-- heat: busy and quiet spells (1 = normal); the noise is scaled by it
+alter table public.stocks add column if not exists heat numeric not null default 1;
 update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
 
 create table if not exists public.players (
@@ -72,6 +74,8 @@ create table if not exists public.players (
   last_ipo_at timestamptz,
   created_at timestamptz not null default now()
 );
+-- house traders: null = a person; otherwise the bot's style (value, momentum or yolo). They trade with real cash and shares.
+alter table public.players add column if not exists bot text;
 
 create table if not exists public.holdings (
   player_id uuid references public.players on delete cascade,
@@ -228,7 +232,7 @@ end $$;
 -- a random walk sized by the table's volatility, with busy and quiet spells and the odd big candle (no patterns)
 create or replace function private.backfill(p_stock text) returns void
 language plpgsql security definer set search_path = public as $$
-declare v numeric; p numeric; n int := 600; w float8 := 0; sig float8; base float8; z float8; ws float8[] := '{}';
+declare v numeric; p numeric; n int := 600; w float8 := 0; sig float8; base float8; z float8; ws float8[] := '{}'; tr float8 := 0;
 begin
   select vol, price into v, p from stocks where id = p_stock;
   delete from ticks where stock_id = p_stock;
@@ -237,7 +241,8 @@ begin
     z := (random() + random() + random() + random() - 2) * 1.73;           -- roughly normal
     if random() < 0.01 then z := z * 2.5; end if;                           -- the odd bigger candle
     sig := 0.97 * sig + 0.03 * base * (1 + 2.5 * abs(z));                   -- busy spells and quiet spells
-    w := w + sig * z;
+    if random() < 0.012 then tr := (case when random() < 0.5 then 1 else -1 end) * (0.0001 + random() * 0.0005) * v; end if;  -- a new trend
+    w := w + sig * z + tr;
     ws := ws || w;
   end loop;
   insert into ticks (stock_id, price, fair, volume, at)
@@ -506,6 +511,60 @@ begin
   end if;
 end $$;
 
+-- ---------------------------------------------------------------- house traders
+-- Ten house traders keep the market moving when the room is quiet. They are players with real cash and
+-- shares, so they sit on the leaderboard and can be beaten. players.bot holds their style.
+create or replace function private.seed_bots() returns void
+language plpgsql security definer set search_path = public as $$
+declare n text; i int := 0; pid uuid; s record; q int; a numeric;
+begin
+  foreach n in array array['weijie_tan', 'sarah.lim', 'kevtan88', 'priya_codes', 'marcus.ong',
+                           'aisyah_r', 'jon_koh', 'chloe.ng', 'rizky_p', 'daniel_dba'] loop
+    i := i + 1;
+    pid := md5('fkx-house-' || n)::uuid;
+    insert into players (id, name, bot) values (pid, n, (array['value', 'momentum', 'yolo'])[1 + i % 3])
+    on conflict (id) do nothing;
+    continue when not found;
+    -- an opening portfolio bought a little earlier, so P&L differs from the start
+    for s in select id, price from stocks order by random() limit 2 + floor(random() * 3)::int loop
+      a := round((s.price * (0.88 + random() * 0.24))::numeric, 2);
+      q := greatest(1, floor((120 + random() * 160) / a)::int);
+      insert into holdings (player_id, stock_id, qty, avg) values (pid, s.id, q, a) on conflict do nothing;
+      update players set cash = cash - q * a where id = pid;
+    end loop;
+  end loop;
+end $$;
+
+-- one house trade: value traders buy below fair, momentum traders follow the trend, yolo flips a coin
+create or replace function private.bot_trade() returns void
+language plpgsql security definer set search_path = public as $$
+declare b players; s record; held int; q int; buy boolean;
+begin
+  select * into b from players where bot is not null order by random() limit 1;
+  select id, price, fair, drift into s from stocks order by random() limit 1;
+  if b.id is null or s.id is null then return; end if;
+  select coalesce(qty, 0) into held from holdings where player_id = b.id and stock_id = s.id;
+  held := coalesce(held, 0);
+  buy := case b.bot when 'value' then s.price < s.fair when 'momentum' then s.drift > 0 else random() < 0.5 end;
+  if random() < 0.25 then buy := not buy; end if;       -- nobody is that disciplined
+  q := 1 + floor(random() * 5)::int;
+  if buy and b.cash < q * s.price then buy := false; end if;
+  if not buy then
+    q := least(q, held);
+    if q = 0 then return; end if;
+    update players set cash = cash + q * s.price where id = b.id;
+    update holdings set qty = qty - q where player_id = b.id and stock_id = s.id;
+  else
+    update players set cash = cash - q * s.price where id = b.id;
+    insert into holdings (player_id, stock_id, qty, avg) values (b.id, s.id, q, s.price)
+    on conflict (player_id, stock_id) do update
+      set avg = round((holdings.avg * holdings.qty + s.price * q) / (holdings.qty + q), 2), qty = holdings.qty + q;
+  end if;
+  insert into trades (player_id, who, stock_id, side, qty, price)
+  values (b.id, b.name, s.id, case when buy then 'BUY' else 'SELL' end, q, s.price);
+  perform private.move(s.id, (case when buy then 0.0015 else -0.0015 end * q)::numeric, q);
+end $$;
+
 -- ---------------------------------------------------------------- the heartbeat: once a second (pg_cron, or any client; it runs at most every 0.9 s)
 create or replace function public.tick() returns boolean
 language plpgsql security definer set search_path = public as $$
@@ -516,12 +575,21 @@ begin
 
   for s in select id from stocks loop perform private.recompute_fair(s.id); end loop;
 
-  -- each table's mood wanders on its own (a trend that fades), scaled by how wild the table is
-  update stocks set drift = round((drift * 0.95 + (random() - 0.5) * 0.0003 * vol)::numeric, 6) where true;
-  -- pull toward fair (about 5% of the gap every 5 s) + mood + a wiggle sized by personality
-  for s in select id, price, fair, vol, drift, shock from stocks loop
-    perform private.move(s.id, (0.0102 * (s.fair / s.price - 1) + s.drift + 0.25 * s.shock
-      + (random() + random() + random() + random() - 2) * 0.0014 * s.vol)::numeric, 0);
+  -- trends: about every 80 s a table picks a new direction and strength, which then slowly fades.
+  -- Far below fair, an up-trend is more likely (and the reverse), so prices wander but come home.
+  -- heat: now and then a table gets busy (bigger candles) or goes quiet, then settles back.
+  update stocks set
+    drift = case when random() < 0.012
+      then round(((case when random() < least(0.85, greatest(0.15, 0.5 + 2 * (fair / price - 1))) then 1 else -1 end)
+                  * (0.0001 + random() * 0.0005) * vol)::numeric, 6)
+      else round((drift * 0.997 + (random() - 0.5) * 0.00008 * vol)::numeric, 6) end,
+    heat = case when random() < 0.008 then round((0.5 + random() * 1.7)::numeric, 2)
+      else round((1 + (heat - 1) * 0.995)::numeric, 3) end
+  where true;
+  -- a gentle pull toward fair + the trend + news still being priced in + a wiggle sized by personality and heat
+  for s in select id, price, fair, vol, drift, shock, heat from stocks loop
+    perform private.move(s.id, (0.003 * (s.fair / s.price - 1) + s.drift + 0.25 * s.shock
+      + (random() + random() + random() + random() - 2) * 0.0014 * s.vol * s.heat)::numeric, 0);
   end loop;
   update stocks set shock = case when abs(shock) < 0.0005 then 0 else round(shock * 0.75, 6) end where shock <> 0;
 
@@ -545,18 +613,8 @@ begin
 
   -- bots: trade toward fair value, and swipe (mostly yes on pairs that share a key)
   for i in 1..m.bot_level loop
-    continue when random() > 0.2;  -- about one bot action per level every 5 s
-    select id, price, fair into s from stocks order by random() limit 1;
-    if s.id is not null then
-      q := 1 + floor(random() * 4);
-      if (s.price < s.fair and random() < 0.65) or (s.price >= s.fair and random() < 0.35) then
-        insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'BUY', q, s.price);
-        perform private.move(s.id, 0.0015 * q, q);
-      else
-        insert into trades (who, stock_id, side, qty, price) values (private.pick(array['bot_alpha','bot_quant','hedge_hog','paper_hands']), s.id, 'SELL', q, s.price);
-        perform private.move(s.id, -0.0015 * q, q);
-      end if;
-    end if;
+    continue when random() > 0.25;  -- about one house trade per level every 4 s
+    perform private.bot_trade();
     select s1.id, s2.id into x, y from stocks s1, stocks s2 where s1.id < s2.id order by random() limit 1;
     if x is not null then
       select * into fk from private.fk_for(x, y);
@@ -621,6 +679,7 @@ begin
   for t in select table_name from information_schema.tables where table_schema = 'sandbox' order by table_name loop
     perform private.list(t, null);
   end loop;
+  perform private.seed_bots();
   perform private.news('info', '{}', 'MARKET OPEN: tables are stocks. Buy, sell, swipe to marry tables, list your own. Scan the QR to play.');
 end $$;
 
@@ -673,9 +732,9 @@ comment on schema sandbox is '$FKX: the listed companies. Every table here is a 
 comment on schema private is '$FKX: internal helpers and the host PIN. Not exposed through the API.';
 comment on table public.market is '$FKX: the one market row: open/closed, marriage threshold, bot level, last heartbeat and next chaos time.';
 comment on table public.stocks is '$FKX: one row per sandbox table. price = live crowd price; fair = value from relationships (marriages, references); vol = how wild it trades.';
-comment on table public.players is '$FKX: one row per phone (anonymous sign-in). Everyone starts with 1,000 coins.';
+comment on table public.players is '$FKX: one row per phone (anonymous sign-in), plus ten house traders (bot is not null). Everyone starts with 1,000 coins.';
 comment on table public.holdings is '$FKX: shares each player owns, with average buy price.';
-comment on table public.trades is '$FKX: every buy and sell, by players and by the house bots (player_id null).';
+comment on table public.trades is '$FKX: every buy and sell, by people and by the ten house traders (players.bot is not null).';
 comment on table public.ticks is '$FKX: price history, about one point per table per second; kept for 30 minutes. Drawn as candles on the TV.';
 comment on table public.pairs is '$FKX: every pair of tables that has been swiped: yes/no votes, net love, and the key that would join them.';
 comment on table public.swipes is '$FKX: each player''s last vote per pair (3-minute cooldown).';
@@ -694,3 +753,4 @@ comment on function public.host_reveal(text) is '$FKX host: close the market and
 comment on function public.host_reset(text) is '$FKX host: drop player tables and foreign keys, wipe the game, reseed (needs the host PIN).';
 
 select private.seed() where not exists (select 1 from public.stocks);
+select private.seed_bots();

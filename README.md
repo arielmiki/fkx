@@ -41,6 +41,8 @@ The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle cha
 | Swipe | MARRY +0.3% and +1 love, NOPE −0.3% and −1 love; 10 net love at ≥70% MARRY = marriage (+10% fair); love falling 8 below that = divorce (FK dropped, −8%) |
 | IPO | 250 coins, one per player, creates a real table; founder gets 5 shares |
 | Events | rumors (1–5%), volume spikes, orphan warnings, and chaos every 90–150 s that moves a few tables 4–12%, played out over ~10 s like a real sell-off |
+| House traders | ten bot traders (`players.bot`: value, momentum or yolo) trade with real cash and shares and sit on the leaderboard, so the market moves even when the room is quiet. Host key B sets how busy they are |
+| Price shape | trends that run a minute or two then turn, busy and quiet spells, a gentle pull back to fair value; a player's buy moves the price 0.4% per share (max 5%) |
 
 ## Host keys (with the PIN)
 

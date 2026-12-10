@@ -8,7 +8,7 @@ export interface Stock {
   base: number; fair: number; price: number; open: number; high: number; low: number;
   volume: number; marriages: number; refs: number; listed_by: string | null; listed_at: string; orphan_since: string | null;
 }
-export interface Player { id: string; name: string; cash: number; last_ipo_at: string | null }
+export interface Player { id: string; name: string; cash: number; last_ipo_at: string | null; bot: string | null }
 export interface Holding { player_id: string; stock_id: string; qty: number; avg: number }
 export interface Trade { id: number; player_id: string | null; who: string; stock_id: string; side: 'BUY' | 'SELL'; qty: number; price: number; at: string }
 export interface Tick { id: number; stock_id: string; price: number; fair: number; volume: number; at: string }
