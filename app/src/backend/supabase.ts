@@ -13,20 +13,26 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
 
   // Only a player needs an account. Screens that only watch (TV, landing) read with the public key and
   // never sign in, which keeps them fast and keeps auth.users from filling up with one user per page view.
+  // A saved session can point at an account that no longer exists (never-joined anonymous accounts are
+  // purged hourly): then the server answers 403 / 400. Drop it locally instead of retrying it forever.
+  const validSession = async () => {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) return false;
+    const { data: u, error } = await sb.auth.getUser();
+    if (!error && u.user) { holder.api!.meId = u.user.id; return true; }
+    await sb.auth.signOut({ scope: 'local' });
+    holder.api!.meId = null;
+    return false;
+  };
   let authed: Promise<void> | null = null;
   const ensureAuth = () => (authed ??= (async () => {
-    const { data } = await sb.auth.getSession();
-    if (!data.session) {
-      const { error } = await sb.auth.signInAnonymously();
-      if (error) console.error('anonymous sign-in failed: enable it in Authentication > Sign In / Providers', error);
-    }
+    if (await validSession()) return;
+    const { error } = await sb.auth.signInAnonymously();
+    if (error) { console.error('anonymous sign-in failed: enable it in Authentication > Sign In / Providers', error); authed = null; return; }
     holder.api!.meId = (await sb.auth.getUser()).data.user?.id ?? null;
   })());
-  const ready = light ? ensureAuth() : (async () => {
-    // a watcher who already played on this device still sees their own votes
-    const { data } = await sb.auth.getSession();
-    if (data.session) await ensureAuth();
-  })();
+  // a watcher (TV, landing) never signs in; one who already played on this device still sees their own votes
+  const ready = light ? ensureAuth() : validSession().then(() => {});
 
   const must = async <T,>(p: PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> => {
     const { data, error } = await p;
@@ -52,20 +58,27 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     ticks = ticks.filter((t) => Date.parse(t.at) >= cut);
   }
 
+  // Prices, chart history, trades, news and the market row change every second; they load every time.
+  // Players, holdings, pairs, marriages and my own swipes and votes change rarely: every 5th load, or at
+  // once after this device acts (full = true). Fewer queries per load = steadier charts on a small instance.
+  let n = 0, full = true;
   async function load(): Promise<Raw> {
     await ready;
     const me = holder.api!.meId;
+    const slow = full || !last || n++ % 5 === 0;
+    full = false;
+    const keep = <T,>(v: T) => Promise.resolve(v);
     const [market, stocks, players, holdings, trades, pairs, marriages, news, mySwipes, votes] = await Promise.all([
       must(sb.from('market').select('*').single()),
       must(sb.from('stocks').select('*').order('id')),
-      must(sb.from('players').select('id,name,cash,last_ipo_at,bot')),
-      must(sb.from('holdings').select('*').gt('qty', 0)),
+      slow ? must(sb.from('players').select('id,name,cash,last_ipo_at,bot')) : keep(last!.players),
+      slow ? must(sb.from('holdings').select('*').gt('qty', 0)) : keep(last!.holdings),
       must(sb.from('trades').select('*').order('id', { ascending: false }).limit(60)),
-      must(sb.from('pairs').select('*')),
-      must(sb.from('marriages').select('*').order('id')),
+      slow ? must(sb.from('pairs').select('*')) : keep(last!.pairs),
+      slow ? must(sb.from('marriages').select('*').order('id')) : keep(last!.marriages),
       must(sb.from('news').select('*').order('id', { ascending: false }).limit(30)),
-      me ? must(sb.from('swipes').select('a,b,at').eq('player_id', me)) : Promise.resolve([]),
-      me ? must(sb.from('news_votes').select('news_id').eq('player_id', me)) : Promise.resolve([]),
+      !me ? Promise.resolve([]) : slow ? must(sb.from('swipes').select('a,b,at').eq('player_id', me)) : keep(last!.mySwipes),
+      !me ? Promise.resolve([]) : slow ? must(sb.from('news_votes').select('news_id').eq('player_id', me)) : keep(last!.myNewsVotes.map((news_id) => ({ news_id }))),
       light ? Promise.resolve() : loadTicks(),
     ]);
     return {
@@ -84,13 +97,20 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
   }
 
   // coalesce bursts of Realtime events into one refetch
+  // One load at a time: on a slow database a second load used to start before the first returned, and
+  // answers could land out of order, so the charts jumped back and forth. Now a refresh asked for during a
+  // load runs once, right after it.
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let loading = false, again = false;
   const refresh = () => {
+    if (loading) { again = true; return; }
     if (timer) return;
     timer = setTimeout(async () => {
-      timer = null;
+      timer = null; loading = true;
       try { last = await load(); subs.forEach((f) => f(last!)); } catch (e) { console.error(e); }
-    }, 1000);   // at most one full refetch a second per screen (the free instance is small)
+      loading = false;
+      if (again) { again = false; refresh(); }
+    }, 300);   // coalesce a burst of Realtime events into one load
   };
   sb.channel('fkx').on('postgres_changes', { event: '*', schema: 'public' }, refresh).subscribe();
   setInterval(refresh, 5000); // safety net if a Realtime event is missed
@@ -100,6 +120,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     if (player) await ensureAuth();   // e.g. PLAY ON THIS DEVICE from the landing page
     const { error } = await sb.rpc(fn, args);
     if (error) throw new Error(error.message);
+    full = true;   // my own action: show my new cash, holdings, swipes and votes now
     refresh();
   };
   const pin = hostPin ?? '';

@@ -1022,9 +1022,9 @@ begin
   -- a tick a second writes 86,400 run logs a day; keep only the last hour
   perform cron.schedule('fkx-cron-log-purge', '7 * * * *',
     $q$delete from cron.job_run_details where end_time < now() - interval '1 hour'$q$);
-  -- anonymous accounts that never joined (older builds signed in every screen)
+  -- anonymous accounts that never joined within a day (older builds signed in every screen)
   perform cron.schedule('fkx-anon-purge', '17 * * * *',
-    $q$delete from auth.users u where u.is_anonymous and u.created_at < now() - interval '1 hour'
+    $q$delete from auth.users u where u.is_anonymous and u.created_at < now() - interval '24 hours'
        and not exists (select 1 from public.players p where p.id = u.id)$q$);
 exception when others then
   raise notice 'pg_cron not available; clients drive the tick instead';

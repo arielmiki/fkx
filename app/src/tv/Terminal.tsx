@@ -307,12 +307,12 @@ function Love({ raw }: { raw: Raw }) {
   const need = raw.market.marry_votes;
   const rows = loveMeter(raw);
   return (
-    <Panel n={6} title="LOVE METER" sub={`${need} net votes + 70% = marriage`}>
-      {rows.length === 0 && <div className="dim" style={{ padding: 8, fontSize: 13 }}>Swipe MARRY on your phone to start a romance.</div>}
+    <Panel n={6} title="LOVE METER" sub={`${need} net MARRY swipes = marriage`}>
+      {rows.length === 0 && <div className="dim" style={{ padding: 8, fontSize: 13 }}>Every pair is married. Long live the schema.</div>}
       {rows.map((p) => (
         <div key={p.a + p.b} className="love">
-          <div><span><span className="amb">{p.a}</span> × <span className="amb">{p.b}</span>{p.fk_from ? '' : <span className="dim"> (no key)</span>}</span><span>{p.love}/{need}</span></div>
-          <div className="lbar"><div style={{ width: `${Math.min(100, (p.love / need) * 100)}%` }} /></div>
+          <div><span><span className="amb">{p.a}</span> × <span className="amb">{p.b}</span>{p.fk_from ? '' : <span className="dim"> (no key)</span>}</span><span className={p.love < 0 ? 'dn' : ''}>{p.love}/{need}</span></div>
+          <div className="lbar"><div style={{ width: `${Math.max(0, Math.min(100, (p.love / need) * 100))}%` }} /></div>
         </div>
       ))}
     </Panel>

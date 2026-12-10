@@ -147,7 +147,8 @@ export function nextPair(raw: Raw, skip: Set<string> = new Set()): SwipeCard | n
 
 // pairs closest to a marriage, for the TV love meter
 export function loveMeter(raw: Raw, n = 5) {
-  return raw.pairs.filter((p) => p.status === 'single' && p.love > 0).sort((a, b) => b.love - a.love).slice(0, n);
+  // the pairs closest to marriage, even when nobody loves anyone yet (then it shows who is closest)
+  return raw.pairs.filter((p) => p.status === 'single').sort((a, b) => b.love - a.love || b.compat - a.compat).slice(0, n);
 }
 
 // What a market order of qty shares costs (buy) or pays (sell) against the house, share by share, the same
