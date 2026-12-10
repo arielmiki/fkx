@@ -10,7 +10,7 @@ Live: **https://fkx.vercel.app**
 |---|---|---|
 | `/` | Laptop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
 | `/?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
-| `/#/play` | Phones | Join, TRADE, SWIPE, LIST (IPO), WALLET. The TV shows a QR code to it; a phone opening `/` is sent here. |
+| `/#/play` | Phones | Join, TRADE, SWIPE, WALLET (balance, holdings, list your own table), NEWS. The TV shows a QR code to it; a phone opening `/` is sent here. |
 
 The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle charts (press `C`; pick the table per chart, saved in the browser), love meter, time and sales, news wire, and a breaking-news banner. Click once anywhere to allow sound.
 

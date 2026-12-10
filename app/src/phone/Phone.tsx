@@ -1,13 +1,13 @@
 // The audience's phone: join, trade, swipe pairs nonstop, list a table, vote on press releases.
 import { useMemo, useRef, useState } from 'react';
 import { getBackend } from '../backend';
-import { arrow, fmt, leaderboard, nextPair, pct, signed, statusColor, statusOf } from '../derive';
+import { arrow, fmt, hhmmss, leaderboard, nextPair, pct, signed, statusColor, statusOf } from '../derive';
 import type { Raw } from '../types';
 import { useRaw } from '../useRaw';
 import { play } from '../sfx';
 import './phone.css';
 
-type Tab = 'trade' | 'swipe' | 'list' | 'portfolio';
+type Tab = 'trade' | 'swipe' | 'portfolio' | 'news';
 type Act = (f: () => Promise<void>, ok?: string) => void;
 
 export default function Phone() {
@@ -41,11 +41,11 @@ export default function Phone() {
       <main className="ph-main">
         {tab === 'trade' && <TradeTab raw={raw} meId={me.id} act={act} />}
         {tab === 'swipe' && <SwipeTab raw={raw} act={act} />}
-        {tab === 'list' && <ListTab raw={raw} meId={me.id} act={act} />}
-        {tab === 'portfolio' && <PortfolioTab raw={raw} meId={me.id} />}
+        {tab === 'portfolio' && <PortfolioTab raw={raw} meId={me.id} act={act} />}
+        {tab === 'news' && <NewsTab raw={raw} act={act} />}
       </main>
       <nav className="ph-nav">
-        {(['trade', 'swipe', 'list', 'portfolio'] as Tab[]).map((t) => (
+        {(['trade', 'swipe', 'portfolio', 'news'] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t === 'portfolio' ? 'WALLET' : t.toUpperCase()}</button>
         ))}
       </nav>
@@ -64,7 +64,7 @@ function Join({ onJoin, err, demo }: { onJoin: (n: string) => void; err: string 
       <ol className="how">
         <li><b className="up">BUY</b> pushes a price up, <b className="dn">SELL</b> pushes it down. Everyone sees it live.</li>
         <li><b className="amb">SWIPE</b> pairs of tables: MARRY or NOPE. Enough votes and they marry: a <b>real foreign key</b> is created. Married tables are worth more.</li>
-        <li><b className="cya">LIST</b> your own table (IPO) for 250 coins, once per game. You get 5 shares.</li>
+        <li><b className="cya">LIST</b> your own table (IPO) from WALLET for 250 coins, once per game. You get 5 shares.</li>
         <li>Chaos hits every 2 minutes. Prices always drift back to their <b>fair value</b>.</li>
       </ol>
       <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) onJoin(name.trim()); }} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -204,7 +204,7 @@ function ListTab({ raw, meId, act }: { raw: Raw; meId: string; act: Act }) {
   );
 }
 
-function PortfolioTab({ raw, meId }: { raw: Raw; meId: string }) {
+function PortfolioTab({ raw, meId, act }: { raw: Raw; meId: string; act: Act }) {
   const me = raw.players.find((p) => p.id === meId)!;
   const lb = leaderboard(raw);
   const mine = lb.find((r) => r.id === meId)!;
@@ -244,6 +244,7 @@ function PortfolioTab({ raw, meId }: { raw: Raw; meId: string }) {
           <span>{t.qty} @ {fmt(t.price)}</span>
         </div>
       ))}
+      <ListTab raw={raw} meId={meId} act={act} />
     </>
   );
 }
@@ -252,7 +253,7 @@ const STEPS = [
   { t: 'Tables are stocks', d: 'Every database table is a company on the big screen. You start with 1,000 coins. Richest trader wins.', c: 'amb' },
   { t: 'BUY makes it go up', d: 'Buying pushes the price up, selling pushes it down, and the whole room hears it: "fak" on a buy, "bruh" on a sell.', c: 'up' },
   { t: 'SWIPE to marry tables', d: 'Vote MARRY or NOPE on pairs. Enough votes and they marry: a real foreign key is created and both prices jump. Buy before the wedding.', c: 'amb' },
-  { t: 'LIST your own table', d: 'Pay 250 coins to launch your own table (IPO) on the big screen. You get 5 shares. Add a column like user_id so it can marry.', c: 'cya' },
+  { t: 'LIST your own table', d: 'In WALLET, pay 250 coins to launch your own table (IPO) on the big screen. You get 5 shares. Add a column like user_id so it can marry.', c: 'cya' },
   { t: 'Watch for chaos', d: 'Every ~2 minutes something breaks: DELETE without WHERE, GDPR audits, the CEO discovers blockchain. Prices always drift back to fair value.', c: 'dn' },
 ];
 
@@ -272,5 +273,27 @@ function Guide({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function NewsTab({ raw, act }: { raw: Raw; act: Act }) {
+  const be = getBackend();
+  return (
+    <>
+      {raw.news.slice(0, 20).map((n) => (
+        <div key={n.id} className={'card' + (n.kind === 'excuse' ? ' exc' : '')}>
+          <div className="dim" style={{ fontSize: 11 }}>{hhmmss(n.at)} · {n.kind.toUpperCase()}</div>
+          <div style={{ fontSize: 14, lineHeight: 1.4 }}>{n.headline}</div>
+          {n.kind === 'excuse' && (raw.myNewsVotes.includes(n.id) ? (
+            <div className="dim2" style={{ fontSize: 13 }}>BELIEVE {n.believe} · DON'T BUY IT {n.doubt}</div>
+          ) : (
+            <div className="two">
+              <button className="btn buy" onClick={() => act(() => be.voteNews(n.id, true), 'Believed. +1%')}>BELIEVE</button>
+              <button className="btn sell" onClick={() => act(() => be.voteNews(n.id, false), 'Doubted. −1%')}>DON'T BUY IT</button>
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
   );
 }
