@@ -84,7 +84,8 @@ export default function Terminal() {
   useEffect(() => {
     if (!live || newest === null) return;
     if (seen.current !== null) {
-      const people = new Set(raw.players.filter((p) => !p.bot).map((p) => p.id));
+      // sound only for people: not the house traders, and not the market session's lab_ research bots
+      const people = new Set(raw.players.filter((p) => !p.bot && !p.name.startsWith('lab_')).map((p) => p.id));
       const fresh = raw.trades.filter((t) => t.id > seen.current! && t.player_id && people.has(t.player_id));
       if (fresh.length) play(fresh[0].side === 'BUY' ? 'buy' : 'sell');
     }

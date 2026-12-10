@@ -65,6 +65,13 @@ alter table public.stocks add column if not exists drift numeric not null defaul
 alter table public.stocks add column if not exists shock numeric not null default 0;
 -- heat: busy and quiet spells (1 = normal); the noise is scaled by it
 alter table public.stocks add column if not exists heat numeric not null default 1;
+-- the house market maker (see "order book" below): half spread and mid move per share, both fixed per table
+-- from its personality, never from recent volume; plus the house's own position, so its P&L can be audited
+alter table public.stocks add column if not exists spread numeric not null default 0;
+alter table public.stocks add column if not exists depth numeric not null default 0;
+alter table public.stocks add column if not exists mm_inv int not null default 0;
+alter table public.stocks add column if not exists mm_cash numeric not null default 0;
+update public.stocks set spread = round(0.002 + 0.001 * vol, 4), depth = round(0.0012 + 0.0005 * vol, 4) where spread = 0;
 update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
 
 create table if not exists public.players (
@@ -96,6 +103,22 @@ create table if not exists public.trades (
   at timestamptz not null default now()
 );
 create index if not exists trades_stock_at on public.trades (stock_id, at desc);
+alter table public.trades add column if not exists maker uuid;  -- the resting side of a fill; null = the house
+
+-- resting limit orders. No money is reserved: cash or shares are checked when the order is hit.
+create table if not exists public.orders (
+  id bigint generated always as identity primary key,
+  player_id uuid not null,
+  who text not null,
+  stock_id text not null,
+  side text not null check (side in ('buy', 'sell')),
+  price numeric not null check (price > 0),
+  qty int not null check (qty between 1 and 50),
+  filled int not null default 0,
+  status text not null default 'open' check (status in ('open', 'filled', 'cancelled')),
+  at timestamptz not null default now()
+);
+create index if not exists orders_book on public.orders (stock_id, side, price, id) where status = 'open';
 
 create table if not exists public.ticks (
   id bigint generated always as identity primary key,
@@ -159,7 +182,7 @@ create table if not exists public.news_votes (
 do $$
 declare t text;
 begin
-  foreach t in array array['market','stocks','players','holdings','trades','ticks','pairs','swipes','marriages','news','news_votes'] loop
+  foreach t in array array['market','stocks','players','holdings','trades','ticks','pairs','swipes','marriages','news','news_votes','orders'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists read_all on public.%I', t);
     execute format('create policy read_all on public.%I for select to anon, authenticated using (true)', t);
@@ -272,6 +295,7 @@ begin
     ]), p_name, array_length(cols, 1)),
     p, p, p, p, p, p, p_by, round((0.6 + random() * 1.8)::numeric, 2))
   on conflict (id) do nothing;
+  update stocks set spread = round(0.002 + 0.001 * vol, 4), depth = round(0.0012 + 0.0005 * vol, 4) where id = p_name;
   perform private.backfill(p_name);
   return p;
 end $$;
@@ -311,33 +335,231 @@ begin
   on conflict (id) do update set name = excluded.name;
 end $$;
 
--- qty > 0 buys, qty < 0 sells. Impact is bigger for quiet (low-volume) tables.
+-- ---------------------------------------------------------------- order book
+-- Every trade meets either another player's resting order or the house market maker.
+--   The house quotes any size, one share at a time, around stocks.price (its mid):
+--     ask = ceil(mid * (1 + h + max(shock, 0)))   bid = floor(mid * (1 - h - max(-shock, 0)))   (cents, against the taker)
+--     h = max(depth, spread * heat): the half spread, never below the per-share move
+--   Each share the house sells lifts the mid by (1 + depth); each share it buys divides it by (1 + depth).
+--   depth and spread are fixed per table, so the mid depends only on the house's NET shares: any round trip
+--   gets back what it paid on the curve and loses the spread on every share. No volume term, no cap.
+--   News still being priced in (shock) is already in the quote, so nobody buys at the old price.
+--   Players' resting orders get priority over the house at an equal or better price; they fill at their own
+--   price and do not move the mid. One global advisory lock (4242) serialises all trading and the tick.
+
+create or replace function private.half_spread(st public.stocks) returns numeric language sql immutable as
+$$ select greatest(st.depth, st.spread * st.heat) $$;
+
+create or replace function private.house_ask(st public.stocks, p_mid numeric) returns numeric language sql immutable as
+$$ select greatest(0.01, ceil(p_mid * (1 + private.half_spread(st) + greatest(st.shock, 0)) * 100) / 100) $$;
+
+create or replace function private.house_bid(st public.stocks, p_mid numeric) returns numeric language sql immutable as
+$$ select greatest(0.01, floor(p_mid * (1 - private.half_spread(st) - greatest(-st.shock, 0)) * 100) / 100) $$;
+
+-- move p_n shares for p_cost coins in total; a null player is the house (stocks.mm_inv, mm_cash)
+create or replace function private.xfer(p_buyer uuid, p_seller uuid, p_stock text, p_n int, p_cost numeric) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_buyer is null then
+    update stocks set mm_inv = mm_inv + p_n, mm_cash = mm_cash - p_cost where id = p_stock;
+  else
+    update players set cash = cash - p_cost where id = p_buyer;
+    insert into holdings (player_id, stock_id, qty, avg) values (p_buyer, p_stock, p_n, round(p_cost / p_n, 2))
+    on conflict (player_id, stock_id) do update
+      set avg = round((holdings.avg * holdings.qty + p_cost) / (holdings.qty + p_n), 2), qty = holdings.qty + p_n;
+  end if;
+  if p_seller is null then
+    update stocks set mm_inv = mm_inv - p_n, mm_cash = mm_cash + p_cost where id = p_stock;
+  else
+    update players set cash = cash + p_cost where id = p_seller;
+    update holdings set qty = qty - p_n where player_id = p_seller and stock_id = p_stock;
+  end if;
+end $$;
+
+-- the matching engine: p_qty > 0 buys, < 0 sells, up to p_limit (null = market). Returns shares filled.
+-- Stops early when the taker runs out of cash or shares, or the next price is past the limit.
+create or replace function private.take(p_player uuid, p_stock text, p_qty int, p_limit numeric default null) returns int
+language plpgsql security definer set search_path = public as $$
+declare st stocks; me players; mid numeric; buy boolean := p_qty > 0; left_ int := abs(p_qty);
+  px numeric; o orders; n int; mk numeric; held int; wallet numeric; hq int := 0; hcost numeric := 0; done_ int := 0;
+begin
+  select * into st from stocks where id = p_stock for update;
+  if st.id is null then raise exception 'unknown stock'; end if;
+  select * into me from players where id = p_player for update;
+  if me.id is null then raise exception 'join first'; end if;
+  mid := st.price; wallet := me.cash;
+  select qty into held from holdings where player_id = p_player and stock_id = p_stock;
+  held := coalesce(held, 0);
+
+  while left_ > 0 loop
+    if buy then
+      px := private.house_ask(st, mid);
+      o := null;
+      select * into o from orders where stock_id = p_stock and side = 'sell' and status = 'open' and player_id <> p_player
+        order by price, id limit 1;
+      if o.id is not null and o.price <= px then                       -- a player's ask beats or ties the house
+        exit when p_limit is not null and o.price > p_limit;
+        select qty into n from holdings where player_id = o.player_id and stock_id = p_stock;
+        n := least(left_, o.qty - o.filled, coalesce(n, 0));
+        if n <= 0 then update orders set status = 'cancelled' where id = o.id; continue; end if;  -- seller no longer has them
+        n := least(n, floor(wallet / o.price)::int);
+        exit when n <= 0;
+        perform private.xfer(p_player, o.player_id, p_stock, n, n * o.price);
+        update orders set filled = filled + n, status = case when filled + n >= qty then 'filled' else 'open' end where id = o.id;
+        insert into trades (player_id, who, stock_id, side, qty, price, maker) values (p_player, me.name, p_stock, 'BUY', n, o.price, o.player_id);
+        wallet := wallet - n * o.price;
+      else                                                               -- one share from the house
+        exit when p_limit is not null and px > p_limit;
+        exit when wallet < px;
+        n := 1; hq := hq + 1; hcost := hcost + px; wallet := wallet - px;
+        mid := mid * (1 + st.depth);
+      end if;
+    else
+      exit when held <= 0;
+      px := private.house_bid(st, mid);
+      o := null;
+      select * into o from orders where stock_id = p_stock and side = 'buy' and status = 'open' and player_id <> p_player
+        order by price desc, id limit 1;
+      if o.id is not null and o.price >= px then                       -- a player's bid beats or ties the house
+        exit when p_limit is not null and o.price < p_limit;
+        select cash into mk from players where id = o.player_id;
+        n := least(left_, held, o.qty - o.filled, floor(coalesce(mk, 0) / o.price)::int);
+        if n <= 0 then update orders set status = 'cancelled' where id = o.id; continue; end if;  -- buyer can't pay any more
+        perform private.xfer(o.player_id, p_player, p_stock, n, n * o.price);
+        update orders set filled = filled + n, status = case when filled + n >= qty then 'filled' else 'open' end where id = o.id;
+        insert into trades (player_id, who, stock_id, side, qty, price, maker) values (p_player, me.name, p_stock, 'SELL', n, o.price, o.player_id);
+        held := held - n;
+      else                                                               -- one share to the house
+        exit when p_limit is not null and px < p_limit;
+        n := 1; hq := hq + 1; hcost := hcost + px; held := held - 1;
+        mid := mid / (1 + st.depth);
+      end if;
+    end if;
+    left_ := left_ - n; done_ := done_ + n;
+  end loop;
+
+  if hq > 0 then
+    if buy then perform private.xfer(p_player, null, p_stock, hq, hcost);
+    else perform private.xfer(null, p_player, p_stock, hq, hcost); end if;
+    insert into trades (player_id, who, stock_id, side, qty, price) values (p_player, me.name, p_stock, case when buy then 'BUY' else 'SELL' end, hq, round(hcost / hq, 2));
+  end if;
+  if done_ > 0 then
+    update stocks set price = round(mid, 4), high = greatest(high, round(mid, 2)), low = least(low, round(mid, 2)), volume = volume + done_
+    where id = p_stock;
+    insert into ticks (stock_id, price, fair, volume) select id, round(price, 2), fair, done_ from stocks where id = p_stock;
+  end if;
+  return done_;
+end $$;
+
+-- a limit order: take what is on offer up to p_price, rest the remainder. Returns the order id.
+create or replace function private.place(p_player uuid, p_stock text, p_side text, p_price numeric, p_qty int) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare me players; got int; oid bigint;
+begin
+  if p_side not in ('buy', 'sell') then raise exception 'side is buy or sell'; end if;
+  if p_qty is null or p_qty not between 1 and 50 then raise exception 'qty must be 1..50'; end if;
+  p_price := round(p_price, 2);
+  if p_price is null or p_price <= 0 then raise exception 'price must be above 0'; end if;
+  select * into me from players where id = p_player;
+  if me.id is null then raise exception 'join first'; end if;
+  if not exists (select 1 from stocks where id = p_stock) then raise exception 'unknown stock'; end if;
+  if (select count(*) from orders where player_id = p_player and status = 'open') >= 20 then raise exception 'at most 20 open orders'; end if;
+  got := private.take(p_player, p_stock, case when p_side = 'buy' then p_qty else -p_qty end, p_price);
+  insert into orders (player_id, who, stock_id, side, price, qty, filled, status)
+  values (p_player, me.name, p_stock, p_side, p_price, p_qty, got, case when got >= p_qty then 'filled' else 'open' end)
+  returning id into oid;
+  return oid;
+end $$;
+
+-- the house fills resting orders the market has moved through (once per tick, at most 60 shares a table)
+create or replace function private.sweep(p_stock text) returns void
+language plpgsql security definer set search_path = public as $$
+declare st stocks; mid numeric; o orders; mk numeric; n int := 0; vol_ int := 0;
+begin
+  select * into st from stocks where id = p_stock for update;
+  mid := st.price;
+  while n < 60 loop
+    o := null;
+    select * into o from orders where stock_id = p_stock and side = 'buy' and status = 'open' order by price desc, id limit 1;
+    if o.id is not null and o.price >= private.house_ask(st, mid) then
+      select cash into mk from players where id = o.player_id;
+      if coalesce(mk, 0) < o.price then update orders set status = 'cancelled' where id = o.id; continue; end if;
+      perform private.xfer(o.player_id, null, p_stock, 1, o.price);
+      update orders set filled = filled + 1, status = case when filled + 1 >= qty then 'filled' else 'open' end where id = o.id;
+      insert into trades (player_id, who, stock_id, side, qty, price) values (o.player_id, o.who, p_stock, 'BUY', 1, o.price);
+      mid := mid * (1 + st.depth); n := n + 1; continue;
+    end if;
+    o := null;
+    select * into o from orders where stock_id = p_stock and side = 'sell' and status = 'open' order by price, id limit 1;
+    if o.id is not null and o.price <= private.house_bid(st, mid) then
+      select qty into mk from holdings where player_id = o.player_id and stock_id = p_stock;
+      if coalesce(mk, 0) < 1 then update orders set status = 'cancelled' where id = o.id; continue; end if;
+      perform private.xfer(null, o.player_id, p_stock, 1, o.price);
+      update orders set filled = filled + 1, status = case when filled + 1 >= qty then 'filled' else 'open' end where id = o.id;
+      insert into trades (player_id, who, stock_id, side, qty, price) values (o.player_id, o.who, p_stock, 'SELL', 1, o.price);
+      mid := mid / (1 + st.depth); n := n + 1; continue;
+    end if;
+    exit;
+  end loop;
+  if n > 0 then
+    update stocks set price = round(mid, 4), high = greatest(high, round(mid, 2)), low = least(low, round(mid, 2)), volume = volume + n where id = p_stock;
+    insert into ticks (stock_id, price, fair, volume) select id, round(price, 2), fair, n from stocks where id = p_stock;
+  end if;
+end $$;
+
+-- market order: qty > 0 buys, qty < 0 sells. Fills in full or not at all.
 create or replace function public.trade(p_stock text, p_qty int) returns void
 language plpgsql security definer set search_path = public as $$
-declare me players; px numeric; h holdings; v5 numeric;
+declare me players; held int;
 begin
-  if p_qty = 0 or abs(p_qty) > 50 then raise exception 'qty must be 1..50'; end if;
-  select * into me from players where id = auth.uid() for update;
+  if p_qty is null or p_qty = 0 or abs(p_qty) > 50 then raise exception 'qty must be 1..50'; end if;
+  perform pg_advisory_xact_lock(4242);
+  select * into me from players where id = auth.uid();
   if me.id is null then raise exception 'join first'; end if;
   if (select status from market) <> 'open' then raise exception 'market closed'; end if;
-  select price into px from stocks where id = p_stock for update;
-  if px is null then raise exception 'unknown stock'; end if;
-  select * into h from holdings where player_id = me.id and stock_id = p_stock;
-  if p_qty > 0 then
-    if me.cash < px * p_qty then raise exception 'not enough cash'; end if;
-    update players set cash = cash - px * p_qty where id = me.id;
-    insert into holdings (player_id, stock_id, qty, avg) values (me.id, p_stock, p_qty, px)
-    on conflict (player_id, stock_id) do update
-      set avg = round((holdings.avg * holdings.qty + px * p_qty) / (holdings.qty + p_qty), 2), qty = holdings.qty + p_qty;
-  else
-    if coalesce(h.qty, 0) < -p_qty then raise exception 'not enough shares'; end if;
-    update players set cash = cash + px * (-p_qty) where id = me.id;
-    update holdings set qty = qty + p_qty where player_id = me.id and stock_id = p_stock;
+  if not exists (select 1 from stocks where id = p_stock) then raise exception 'unknown stock'; end if;
+  if p_qty < 0 then
+    select qty into held from holdings where player_id = me.id and stock_id = p_stock;
+    if coalesce(held, 0) < -p_qty then raise exception 'not enough shares'; end if;
   end if;
-  insert into trades (player_id, who, stock_id, side, qty, price)
-  values (me.id, me.name, p_stock, case when p_qty > 0 then 'BUY' else 'SELL' end, abs(p_qty), px);
-  select coalesce(sum(qty), 0) into v5 from trades where stock_id = p_stock and at > now() - interval '5 minutes';
-  perform private.move(p_stock, (sign(p_qty) * least(0.05, 0.004 * abs(p_qty) / (1 + v5 / 100)))::numeric, abs(p_qty));
+  if private.take(me.id, p_stock, p_qty, null) < abs(p_qty) then raise exception 'not enough cash'; end if;
+end $$;
+
+create or replace function public.place_order(p_stock text, p_side text, p_price numeric, p_qty int) returns bigint
+language plpgsql security definer set search_path = public as $$
+begin
+  perform pg_advisory_xact_lock(4242);
+  if auth.uid() is null then raise exception 'sign in first'; end if;
+  if (select status from market) <> 'open' then raise exception 'market closed'; end if;
+  return private.place(auth.uid(), p_stock, p_side, p_price, p_qty);
+end $$;
+
+create or replace function public.cancel_order(p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform pg_advisory_xact_lock(4242);
+  update orders set status = 'cancelled' where id = p_id and player_id = auth.uid() and status = 'open';
+  if not found then raise exception 'no such open order'; end if;
+end $$;
+
+-- the book a trader sees: players' orders summed by price, plus the house in blocks of 5 shares
+create or replace function public.book(p_stock text, p_levels int default 5)
+returns table (side text, price numeric, qty int, house boolean)
+language plpgsql stable security definer set search_path = public as $$
+declare st stocks; k int; lv int := least(greatest(coalesce(p_levels, 5), 1), 20);
+begin
+  select * into st from stocks s where s.id = p_stock;
+  if st.id is null then return; end if;
+  return query
+    (select o.side, o.price, sum(o.qty - o.filled)::int, false from orders o
+     where o.stock_id = p_stock and o.status = 'open' and o.side = 'sell' group by o.side, o.price order by o.price limit lv)
+    union all
+    (select o.side, o.price, sum(o.qty - o.filled)::int, false from orders o
+     where o.stock_id = p_stock and o.status = 'open' and o.side = 'buy' group by o.side, o.price order by o.price desc limit lv);
+  for k in 0..lv - 1 loop
+    side := 'sell'; price := private.house_ask(st, st.price * power(1 + st.depth, 5 * k)); qty := 5; house := true; return next;
+    side := 'buy'; price := private.house_bid(st, st.price / power(1 + st.depth, 5 * k)); qty := 5; house := true; return next;
+  end loop;
 end $$;
 
 -- ---------------------------------------------------------------- marriages
@@ -535,34 +757,39 @@ begin
   end loop;
 end $$;
 
--- one house trade: value traders buy below fair, momentum traders follow the trend, yolo flips a coin
+-- one house trader's turn. value traders are the visible liquidity: they quote a bid and an ask around
+-- (price + fair) / 2 (far from fair those cross and trade at once). momentum follows the trend, yolo flips a coin;
+-- both take liquidity and pay the spread like anyone else.
 create or replace function private.bot_trade() returns void
 language plpgsql security definer set search_path = public as $$
-declare b players; s record; held int; q int; buy boolean;
+declare b players; st stocks; held int; q int; buy boolean; c numeric; hh numeric;
 begin
   select * into b from players where bot is not null order by random() limit 1;
-  select id, price, fair, drift into s from stocks order by random() limit 1;
-  if b.id is null or s.id is null then return; end if;
-  select coalesce(qty, 0) into held from holdings where player_id = b.id and stock_id = s.id;
+  select * into st from stocks order by random() limit 1;
+  if b.id is null or st.id is null then return; end if;
+  select qty into held from holdings where player_id = b.id and stock_id = st.id;
   held := coalesce(held, 0);
-  buy := case b.bot when 'value' then s.price < s.fair when 'momentum' then s.drift > 0 else random() < 0.5 end;
-  if random() < 0.25 then buy := not buy; end if;       -- nobody is that disciplined
-  q := 1 + floor(random() * 5)::int;
-  if buy and b.cash < q * s.price then buy := false; end if;
-  if not buy then
-    q := least(q, held);
-    if q = 0 then return; end if;
-    update players set cash = cash + q * s.price where id = b.id;
-    update holdings set qty = qty - q where player_id = b.id and stock_id = s.id;
-  else
-    update players set cash = cash - q * s.price where id = b.id;
-    insert into holdings (player_id, stock_id, qty, avg) values (b.id, s.id, q, s.price)
-    on conflict (player_id, stock_id) do update
-      set avg = round((holdings.avg * holdings.qty + s.price * q) / (holdings.qty + q), 2), qty = holdings.qty + q;
+  q := 1 + floor(random() * 2)::int;   -- small clips: each share a house trader takes moves the mid by depth
+  if b.bot = 'value' then
+    update orders set status = 'cancelled' where player_id = b.id and status = 'open'
+      and (stock_id = st.id or at < now() - interval '3 minutes');
+    c := (st.price + st.fair) / 2;
+    hh := private.half_spread(st) / 2;
+    begin
+      if b.cash >= q * c then perform private.place(b.id, st.id, 'buy', floor(c * (1 - hh) * 100) / 100, q); end if;
+      if held > 0 then perform private.place(b.id, st.id, 'sell', ceil(c * (1 + hh) * 100) / 100, least(q, held)); end if;
+    exception when others then null;   -- a full order list or a race: skip this turn
+    end;
+    return;
   end if;
-  insert into trades (player_id, who, stock_id, side, qty, price)
-  values (b.id, b.name, s.id, case when buy then 'BUY' else 'SELL' end, q, s.price);
-  perform private.move(s.id, (case when buy then 0.0015 else -0.0015 end * q)::numeric, q);
+  buy := case b.bot when 'momentum' then st.drift > 0 else random() < 0.5 end;
+  if random() < 0.25 then buy := not buy; end if;       -- nobody is that disciplined
+  if buy then
+    q := least(q, floor(b.cash / (st.price * 1.03))::int);
+    if q <= 0 then buy := false; q := 1 + floor(random() * 2)::int; end if;
+  end if;
+  if not buy then q := least(q, held); end if;
+  if q > 0 then perform private.take(b.id, st.id, case when buy then q else -q end, null); end if;
 end $$;
 
 -- ---------------------------------------------------------------- the heartbeat: once a second (pg_cron, or any client; it runs at most every 0.9 s)
@@ -572,6 +799,7 @@ declare s record; m market; q int; v30 numeric; v5 numeric; x text; y text; fk r
 begin
   update market set last_tick = now() where id = 1 and last_tick < now() - interval '0.9 seconds' returning * into m;
   if m.id is null or m.status <> 'open' then return false; end if;
+  perform pg_advisory_xact_lock(4242);   -- one lock for all trading (see "order book")
 
   for s in select id from stocks loop perform private.recompute_fair(s.id); end loop;
 
@@ -592,6 +820,8 @@ begin
       + (random() + random() + random() + random() - 2) * 0.0014 * s.vol * s.heat)::numeric, 0);
   end loop;
   update stocks set shock = case when abs(shock) < 0.0005 then 0 else round(shock * 0.75, 6) end where shock <> 0;
+  -- the house fills resting orders the price has moved through
+  for s in select distinct stock_id as id from orders where status = 'open' loop perform private.sweep(s.id); end loop;
 
   -- rumors: now and then one table jumps on its own
   for s in select id, vol from stocks where random() < 0.0008 loop
@@ -627,9 +857,9 @@ begin
     select coalesce(sum(qty) filter (where at > now() - interval '30 seconds'), 0), coalesce(sum(qty), 0)
       into v30, v5 from trades where stock_id = s.id and at > now() - interval '5 minutes';
     if v30 >= 10 and v30 >= 3 * (v5 / 10) and (s.last_spike_at is null or s.last_spike_at < now() - interval '60 seconds') then
-      perform private.shock(s.id, 0.02);
-      update stocks set last_spike_at = now() where id = s.id;
-      perform private.news('spike', array[s.id], format('VOLUME SPIKE: analysts notice $%s (%s shares in 30 s). +2%%.', upper(s.id), v30));
+      -- a spike is news and bigger candles, not free money: heat widens the house spread too
+      update stocks set last_spike_at = now(), heat = least(2.5, heat + 0.6) where id = s.id;
+      perform private.news('spike', array[s.id], format('VOLUME SPIKE: everyone is trading $%s (%s shares in 30 s). Expect bigger candles and a wider spread.', upper(s.id), v30));
     end if;
   end loop;
 
@@ -646,6 +876,8 @@ begin
   end if;
 
   delete from ticks where at < now() - interval '30 minutes';
+  update orders set status = 'cancelled' where status = 'open' and at < now() - interval '30 minutes';
+  delete from orders where status <> 'open' and at < now() - interval '30 minutes';
   return true;
 end $$;
 
@@ -695,7 +927,7 @@ begin
   for t in select id from stocks where listed_by is not null loop
     execute format('drop table if exists sandbox.%I', t);
   end loop;
-  truncate news_votes, news, swipes, pairs, marriages, trades, ticks, holdings, players, stocks restart identity cascade;
+  truncate news_votes, news, swipes, pairs, marriages, orders, trades, ticks, holdings, players, stocks restart identity cascade;
   update market set status = 'open', revealed = false, next_chaos_at = now() + interval '2 minutes' where id = 1;
   perform private.seed();
 end $$;
@@ -703,9 +935,12 @@ end $$;
 -- ---------------------------------------------------------------- grants, realtime, schedule, seed
 revoke all on all functions in schema private from public, anon, authenticated;
 revoke all on function public.join_game(text), public.trade(text, int), public.swipe(text, text, boolean),
-  public.vote_news(bigint, boolean), public.list_table(text, text[]) from public, anon;
+  public.vote_news(bigint, boolean), public.list_table(text, text[]),
+  public.place_order(text, text, numeric, int), public.cancel_order(bigint) from public, anon;
 grant execute on function public.join_game(text), public.trade(text, int), public.swipe(text, text, boolean),
-  public.vote_news(bigint, boolean), public.list_table(text, text[]) to authenticated;
+  public.vote_news(bigint, boolean), public.list_table(text, text[]),
+  public.place_order(text, text, numeric, int), public.cancel_order(bigint) to authenticated;
+grant execute on function public.book(text, int) to anon, authenticated;
 grant execute on function public.tick(), public.host_event(text, text), public.host_config(text, int, int),
   public.host_reveal(text), public.host_reset(text) to anon, authenticated;
 
@@ -742,7 +977,11 @@ comment on table public.marriages is '$FKX: every marriage and divorce, with the
 comment on table public.news is '$FKX: the news wire: marriages, divorces, IPOs, rumors, volume spikes, chaos and press releases.';
 comment on table public.news_votes is '$FKX: believe / doubt votes on press releases (one per player).';
 comment on function public.join_game(text) is '$FKX: join (or rename) as the signed-in anonymous user.';
-comment on function public.trade(text, int) is '$FKX: buy (qty > 0) or sell (qty < 0) up to 50 shares at the live price; moves the price.';
+comment on function public.trade(text, int) is '$FKX: market order. Buy (qty > 0) or sell (qty < 0) up to 50 shares against resting orders and the house market maker; all or nothing.';
+comment on function public.place_order(text, text, numeric, int) is '$FKX: limit order. Takes what is on offer up to the price, rests the rest (30 min). At most 20 open orders.';
+comment on function public.cancel_order(bigint) is '$FKX: cancel one of your own open orders.';
+comment on function public.book(text, int) is '$FKX: the order book: players'' orders by price plus the house quote in blocks of 5 shares.';
+comment on table public.orders is '$FKX: resting limit orders. Nothing is reserved; cash or shares are checked when an order is hit.';
 comment on function public.swipe(text, text, boolean) is '$FKX: vote MARRY (true) or NOPE (false) on a pair of tables; may trigger a marriage or a divorce.';
 comment on function public.list_table(text, text[]) is '$FKX: IPO. Creates a real sandbox table for 250 coins (once per player); the founder gets 5 shares.';
 comment on function public.vote_news(bigint, boolean) is '$FKX: believe or doubt a press release; moves the tables named in it by 1%.';

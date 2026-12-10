@@ -153,3 +153,15 @@ export function nextPair(raw: Raw, skip: Set<string> = new Set()): SwipeCard | n
 export function loveMeter(raw: Raw, n = 5) {
   return raw.pairs.filter((p) => p.status === 'single' && p.love > 0).sort((a, b) => b.love - a.love).slice(0, n);
 }
+
+// What a market order of qty shares costs (buy) or pays (sell) against the house, share by share, the same
+// rule as private.house_ask / house_bid in SQL. Resting player orders can only make it better.
+export function houseQuote(s: Stock, qty: number, side: 'buy' | 'sell') {
+  const h = Math.max(s.depth, s.spread * s.heat);
+  let mid = s.price, total = 0;
+  for (let i = 0; i < qty; i++) {
+    if (side === 'buy') { total += Math.max(0.01, Math.ceil(mid * (1 + h + Math.max(s.shock, 0)) * 100 - 1e-9) / 100); mid *= 1 + s.depth; }
+    else { total += Math.max(0.01, Math.floor(mid * (1 - h - Math.max(-s.shock, 0)) * 100 + 1e-9) / 100); mid /= 1 + s.depth; }
+  }
+  return total;
+}

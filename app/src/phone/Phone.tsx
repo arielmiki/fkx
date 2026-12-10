@@ -1,7 +1,7 @@
 // The audience's phone: join, trade, swipe pairs nonstop, list a table, vote on press releases.
 import { useMemo, useRef, useState } from 'react';
 import { getBackend } from '../backend';
-import { arrow, fmt, hhmmss, leaderboard, nextPair, pct, signed, statusColor, statusOf } from '../derive';
+import { arrow, fmt, hhmmss, leaderboard, nextPair, pct, signed, statusColor, statusOf, houseQuote } from '../derive';
 import type { Raw } from '../types';
 import { useRaw } from '../useRaw';
 import { play } from '../sfx';
@@ -105,8 +105,12 @@ function TradeTab({ raw, meId, act }: { raw: Raw; meId: string; act: Act }) {
         <div className="dim" style={{ fontSize: 12 }}>YOU OWN {h?.qty ?? 0}{h?.qty ? ` · AVG ${fmt(h.avg)}` : ''}</div>
         <div className="row">
           <button className="step" aria-label="Fewer shares" onClick={() => setQty(Math.max(1, qty - 1))}>−</button>
-          <span style={{ fontSize: 17 }}>{qty} × {fmt(s.price)} = {fmt(qty * s.price)}</span>
+          <span style={{ fontSize: 17, textAlign: 'center' }}>{qty} share{qty > 1 ? 's' : ''}</span>
           <button className="step" aria-label="More shares" onClick={() => setQty(Math.min(50, qty + 1))}>+</button>
+        </div>
+        <div className="two" style={{ fontSize: 12, textAlign: 'center' }}>
+          <span className="dim2">PAY ~<b style={{ color: 'var(--up)' }}>{fmt(houseQuote(s, qty, 'buy'))}</b> · ASK {fmt(houseQuote(s, 1, 'buy'))}</span>
+          <span className="dim2">GET ~<b style={{ color: 'var(--dn)' }}>{fmt(houseQuote(s, qty, 'sell'))}</b> · BID {fmt(houseQuote(s, 1, 'sell'))}</span>
         </div>
         <div className="two">
           <button className="btn buy" onClick={() => { play('buy'); act(() => be.trade(s.id, qty), `Bought ${qty} ${s.sym}. fak.`); }}>BUY</button>

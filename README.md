@@ -42,7 +42,8 @@ The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle cha
 | IPO | 250 coins, one per player, creates a real table; founder gets 5 shares |
 | Events | rumors (1–5%), volume spikes, orphan warnings, and chaos every 90–150 s that moves a few tables 4–12%, played out over ~10 s like a real sell-off |
 | House traders | ten bot traders (`players.bot`: value, momentum or yolo) trade with real cash and shares and sit on the leaderboard, so the market moves even when the room is quiet. Host key B sets how busy they are |
-| Price shape | trends that run a minute or two then turn, busy and quiet spells, a gentle pull back to fair value; a player's buy moves the price 0.4% per share (max 5%) |
+| Order book | every trade meets another player's resting order or the house market maker. The house quotes a bid and an ask around the price; each share it sells lifts the price a fixed step, each share it buys lowers it the same step, so buying then selling always loses the spread. Players can rest limit orders (`place_order`, `cancel_order`, `book`); value-style house traders keep bids and asks on the book |
+| Price shape | trends that run a minute or two then turn, busy and quiet spells, a gentle pull back to fair value; buying pushes the price up 0.15–0.25% a share |
 
 ## Host keys (with the PIN)
 
