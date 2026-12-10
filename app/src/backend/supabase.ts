@@ -11,13 +11,21 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
   let last: Raw | null = null;
   let ticks: Tick[] = [];
 
-  const ready = (async () => {
+  // Only a player needs an account. Screens that only watch (TV, landing) read with the public key and
+  // never sign in, which keeps them fast and keeps auth.users from filling up with one user per page view.
+  let authed: Promise<void> | null = null;
+  const ensureAuth = () => (authed ??= (async () => {
     const { data } = await sb.auth.getSession();
     if (!data.session) {
       const { error } = await sb.auth.signInAnonymously();
       if (error) console.error('anonymous sign-in failed: enable it in Authentication > Sign In / Providers', error);
     }
     holder.api!.meId = (await sb.auth.getUser()).data.user?.id ?? null;
+  })());
+  const ready = light ? ensureAuth() : (async () => {
+    // a watcher who already played on this device still sees their own votes
+    const { data } = await sb.auth.getSession();
+    if (data.session) await ensureAuth();
   })();
 
   const must = async <T,>(p: PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> => {
@@ -62,7 +70,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     ]);
     return {
       market: market as unknown as Raw['market'],
-      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock', 'sentiment']),
+      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock', 'sentiment', 'ref_price']),
       players: num(players as Raw['players'], ['cash']),
       holdings: num(holdings as Raw['holdings'], ['avg']),
       trades: num(trades as Raw['trades'], ['price']),
@@ -82,13 +90,14 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     timer = setTimeout(async () => {
       timer = null;
       try { last = await load(); subs.forEach((f) => f(last!)); } catch (e) { console.error(e); }
-    }, light ? 1000 : 300);
+    }, 1000);   // at most one full refetch a second per screen (the free instance is small)
   };
   sb.channel('fkx').on('postgres_changes', { event: '*', schema: 'public' }, refresh).subscribe();
   setInterval(refresh, 5000); // safety net if a Realtime event is missed
 
-  const rpc = async (fn: string, args: Record<string, unknown> = {}) => {
+  const rpc = async (fn: string, args: Record<string, unknown> = {}, player = true) => {
     await ready;
+    if (player) await ensureAuth();   // e.g. PLAY ON THIS DEVICE from the landing page
     const { error } = await sb.rpc(fn, args);
     if (error) throw new Error(error.message);
     refresh();
@@ -106,9 +115,9 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     voteNews: (id, believe) => rpc('vote_news', { p_news: id, p_believe: believe }),
     tick: async () => { await sb.rpc('tick'); },
     host: hostPin ? {
-      event: (kind: EventKind) => rpc('host_event', { p_pin: pin, p_kind: kind }),
-      config: (v, b) => rpc('host_config', { p_pin: pin, p_marry_votes: v, p_bot_level: b }),
-      reveal: () => rpc('host_reveal', { p_pin: pin }),
+      event: (kind: EventKind) => rpc('host_event', { p_pin: pin, p_kind: kind }, false),
+      config: (v, b) => rpc('host_config', { p_pin: pin, p_marry_votes: v, p_bot_level: b }, false),
+      reveal: () => rpc('host_reveal', { p_pin: pin }, false),
     } : null,
   };
   holder.api = api;

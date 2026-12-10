@@ -3,7 +3,8 @@ import type { Pair, Raw, Stock } from './types';
 
 export type Status = 'MARRIED' | 'NEW IPO' | 'ORPHAN' | 'SINGLE';
 
-export const pct = (s: Stock) => (s.open ? (s.price / s.open - 1) * 100 : 0);
+// % change over the last hour (ref_price = the price an hour ago, or the oldest the server has)
+export const pct = (s: Stock) => { const r = s.ref_price || s.open; return r ? (s.price / r - 1) * 100 : 0; };
 export const fmt = (n: number, d = 2) => n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const signed = (n: number, d = 2) => (n >= 0 ? '+' : '−') + fmt(Math.abs(n), d);
 export const arrow = (n: number) => (n >= 0 ? '▲' : '▼');
@@ -66,32 +67,27 @@ export const compact = (n: number) => (n >= 1e6 ? fmt(n / 1e6, 2) + 'M' : n >= 1
 export interface Tile { s: Stock; x: number; y: number; w: number; h: number }
 
 // squarified treemap (Bruls et al.): lay tiles in rows along the short side, keeping them close to square
+// Heatmap layout: tiles sized by market cap and placed in market-cap order, biggest first, filling
+// full-width rows from top to bottom and left to right (an ordered "strip" treemap). A row takes another
+// tile while that keeps its tiles closer to square; then the next row starts.
 export function treemap(stocks: Stock[], W: number, H: number): Tile[] {
   const items = [...stocks].sort((a, b) => mcap(b) - mcap(a));
   const total = items.reduce((a, s) => a + mcap(s), 0) || 1;
   const area = (s: Stock) => (mcap(s) / total) * W * H;
-  const out: Tile[] = [];
-  let x = 0, y = 0, w = W, h = H, row: Stock[] = [];
-  const worst = (r: Stock[], side: number) => {
-    const sum = r.reduce((a, s) => a + area(s), 0);
-    return Math.max(...r.map((s) => Math.max((side * side * area(s)) / (sum * sum), (sum * sum) / (side * side * area(s)))));
+  const worst = (r: Stock[]) => {
+    const rh = r.reduce((a, s) => a + area(s), 0) / W;   // the row's height if it spans the full width
+    return Math.max(...r.map((s) => { const tw = area(s) / rh; return Math.max(tw / rh, rh / tw); }));
   };
+  const out: Tile[] = [];
+  let y = 0, row: Stock[] = [];
   const flush = () => {
-    const sum = row.reduce((a, s) => a + area(s), 0);
-    if (w >= h) { // column on the left
-      const cw = sum / h; let cy = y;
-      for (const s of row) { const th = area(s) / cw; out.push({ s, x, y: cy, w: cw, h: th }); cy += th; }
-      x += cw; w -= cw;
-    } else { // row on top
-      const rh = sum / w; let cx = x;
-      for (const s of row) { const tw = area(s) / rh; out.push({ s, x: cx, y, w: tw, h: rh }); cx += tw; }
-      y += rh; h -= rh;
-    }
-    row = [];
+    const rh = row.reduce((a, s) => a + area(s), 0) / W;
+    let x = 0;
+    for (const s of row) { const tw = area(s) / rh; out.push({ s, x, y, w: tw, h: rh }); x += tw; }
+    y += rh; row = [];
   };
   for (const s of items) {
-    const side = Math.min(w, h);
-    if (row.length && worst([...row, s], side) > worst(row, side)) flush();
+    if (row.length && worst([...row, s]) > worst(row)) flush();
     row.push(s);
   }
   if (row.length) flush();

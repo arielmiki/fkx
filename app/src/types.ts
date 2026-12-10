@@ -1,14 +1,14 @@
 // Row shapes, mirroring supabase/migrations/*_fkx.sql. Both backends produce a Raw.
 
 export interface Market {
-  status: 'open' | 'closed'; revealed: boolean; marry_votes: number; bot_level: number; next_chaos_at: string;
+  status: 'open' | 'closed'; revealed: boolean; marry_votes: number; bot_level: number; next_chaos_at: string; last_tick?: string;
 }
 export interface Stock {
   id: string; sym: string; cols: string[]; profile: string;
   base: number; fair: number; price: number; open: number; high: number; low: number;
   volume: number; marriages: number; refs: number; listed_by: string | null; listed_at: string; orphan_since: string | null;
   // the house market maker's quote (see the order book in the migration)
-  spread: number; depth: number; heat: number; shock: number; sentiment: number;
+  spread: number; depth: number; heat: number; shock: number; sentiment: number; ref_price: number | null;
 }
 export interface Player { id: string; name: string; cash: number; last_ipo_at: string | null; bot: string | null }
 export interface Holding { player_id: string; stock_id: string; qty: number; avg: number }

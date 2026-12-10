@@ -82,7 +82,7 @@
 
 /* v2 */
 .tv-cmd .how { flex: 1; min-width: 0; }
-.tv-grid2 { flex: 1; min-height: 0; display: grid; grid-template-columns: 400px minmax(0, 1fr) 460px; gap: 4px; padding: 4px; }
+.tv-grid2 { flex: 1; min-height: 0; display: grid; grid-template-columns: 440px minmax(0, 1fr) 460px; gap: 4px; padding: 4px; }
 .at { display: grid; grid-template-columns: 1.4fr 1fr 1fr .9fr; padding: 3px 8px; font-size: 15px; }
 .at > span:not(:first-child) { text-align: right; }
 .at.head { color: #8A8A8A; font-size: 12px; padding: 4px 8px; }
@@ -127,7 +127,7 @@
 .hm-t { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   color: #fff; overflow: hidden; text-align: center; transition: background .6s; }
 .hm-t b { font-weight: 800; text-shadow: 0 1px 2px #0008; }
-.hm-t i { font-style: normal; font-size: 11px; opacity: .85; }
+.hm-t i { font-style: normal; font-size: 12px; opacity: .85; }
 .at { grid-template-columns: 1.35fr 1fr 1fr .9fr .9fr !important; font-size: 14px !important; }
 
 /* per-chart table picker (saved in localStorage) */

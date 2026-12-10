@@ -74,6 +74,16 @@ alter table public.stocks add column if not exists mm_cash numeric not null defa
 -- sentiment: the part of the price that comes from votes and swipes. It shows on the chart, fades back out
 -- over about 15 s, and the house never pays it: the house quotes off price / (1 + sentiment).
 alter table public.stocks add column if not exists sentiment numeric not null default 0;
+-- the price one hour ago (or the oldest we have), for the 1-hour % change on the heatmap, the table and the phone
+alter table public.stocks add column if not exists ref_price numeric;
+
+-- one price per table per minute, kept 70 minutes: enough to know the price an hour ago
+create table if not exists private.minutes (
+  stock_id text not null,
+  at timestamptz not null,
+  price numeric not null,
+  primary key (stock_id, at)
+);
 update public.stocks set spread = round(0.002 + 0.001 * vol, 4), depth = round(0.0012 + 0.0005 * vol, 4) where spread = 0;
 update public.stocks set vol = round((0.6 + random() * 1.8)::numeric, 2) where vol = 1;
 
@@ -237,6 +247,21 @@ begin
 end $$;
 
 -- fair value from relationships
+-- once a minute: snapshot every price, forget snapshots older than 70 minutes, refresh ref_price
+create or replace function private.minute_bar() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from private.minutes where at = date_trunc('minute', now())) then return; end if;
+  insert into private.minutes (stock_id, at, price) select id, date_trunc('minute', now()), price from stocks
+  on conflict do nothing;
+  delete from private.minutes where at < now() - interval '70 minutes';
+  update stocks s set ref_price = coalesce(
+    (select m.price from private.minutes m where m.stock_id = s.id and m.at <= now() - interval '60 minutes' order by m.at desc limit 1),
+    (select m.price from private.minutes m where m.stock_id = s.id order by m.at limit 1),
+    s.open)
+  where true;
+end $$;
+
 create or replace function private.recompute_fair(p_stock text) returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -307,6 +332,7 @@ begin
     p, p, p, p, p, p, p_by, round((0.6 + random() * 1.8)::numeric, 2))
   on conflict (id) do nothing;
   update stocks set spread = round(0.002 + 0.001 * vol, 4), depth = round(0.0012 + 0.0005 * vol, 4) where id = p_name;
+  update stocks set ref_price = coalesce(ref_price, open) where id = p_name;
   perform private.backfill(p_name);
   return p;
 end $$;
@@ -820,6 +846,9 @@ create or replace function public.tick() returns boolean
 language plpgsql security definer set search_path = public as $$
 declare s record; m market; q int; v30 numeric; v5 numeric; x text; y text; fk record; up boolean; jump numeric;
 begin
+  -- only one tick at a time, and nobody waits for it: pg_cron and every screen may call tick(), and on a
+  -- busy instance waiting callers used to pile up holding connections
+  if not pg_try_advisory_xact_lock(4243) then return false; end if;
   update market set last_tick = now() where id = 1 and last_tick < now() - interval '0.9 seconds' returning * into m;
   if m.id is null or m.status <> 'open' then return false; end if;
   perform pg_advisory_xact_lock(4242);   -- one lock for all trading (see "order book")
@@ -905,6 +934,7 @@ begin
   end if;
 
   delete from ticks where at < now() - interval '30 minutes';
+  perform private.minute_bar();
   update orders set status = 'cancelled' where status = 'open' and at < now() - interval '30 minutes';
   delete from orders where status <> 'open' and at < now() - interval '30 minutes';
   return true;
@@ -989,6 +1019,13 @@ do $$
 begin
   create extension if not exists pg_cron;
   perform cron.schedule('fkx-tick', '1 seconds', 'select public.tick()');
+  -- a tick a second writes 86,400 run logs a day; keep only the last hour
+  perform cron.schedule('fkx-cron-log-purge', '7 * * * *',
+    $q$delete from cron.job_run_details where end_time < now() - interval '1 hour'$q$);
+  -- anonymous accounts that never joined (older builds signed in every screen)
+  perform cron.schedule('fkx-anon-purge', '17 * * * *',
+    $q$delete from auth.users u where u.is_anonymous and u.created_at < now() - interval '1 hour'
+       and not exists (select 1 from public.players p where p.id = u.id)$q$);
 exception when others then
   raise notice 'pg_cron not available; clients drive the tick instead';
 end $$;
@@ -1024,3 +1061,10 @@ comment on function public.host_reset(text) is '$FKX host: drop player tables an
 
 select private.seed() where not exists (select 1 from public.stocks);
 select private.seed_bots();
+-- start from the chart history we already have
+insert into private.minutes (stock_id, at, price)
+select stock_id, date_trunc('minute', at), (array_agg(price order by at))[1] from public.ticks group by 1, 2
+on conflict do nothing;
+-- fill ref_price now rather than at the next minute
+update public.stocks s set ref_price = coalesce(
+  (select m.price from private.minutes m where m.stock_id = s.id order by m.at limit 1), s.open) where s.ref_price is null;

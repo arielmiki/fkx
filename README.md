@@ -10,7 +10,7 @@ Live: **https://fkx.vercel.app** (open on a desktop) · phones: **https://fkx.ve
 
 1. Open **https://fkx.vercel.app** on a desktop. The landing page explains the game, then opens the trading terminal by itself (or click **OPEN TERMINAL**).
 2. Scan the QR code with your phone (or open `/#/play`), pick a name, and you get 1,000 coins.
-3. Tap **BUY**: the price jumps on the big screen and the room hears "fak". **SELL** says "bruh". (Click the terminal once to allow sound.)
+3. Tap **BUY**: the price jumps on the big screen and your phone says "fak". **SELL** says "bruh".
 4. Open **SWIPE** and vote **MARRY** on two tables that share a key (like `orders` and `users`). At 10 net votes they marry: the game runs a real `ALTER TABLE ... ADD FOREIGN KEY` and both prices jump.
 5. In **WALLET**, list your own table for 250 coins: a real table is created in Postgres and starts trading.
 6. Watch the news wire: every couple of minutes, chaos (DELETE without WHERE, a GDPR audit, the CEO discovers blockchain) hits a few tables.
@@ -29,7 +29,7 @@ Live: **https://fkx.vercel.app** (open on a desktop) · phones: **https://fkx.ve
 | `/#/tv?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
 | `/#/play` | Phones | Join, TRADE, SWIPE, WALLET (balance, holdings, list your own table), NEWS. The TV shows a QR code to it; a phone opening `/` is sent here. |
 
-The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle charts (press `C`; pick the table per chart, saved in the browser), love meter, time and sales, news wire, and a breaking-news banner. Click once anywhere to allow sound.
+The TV: a market-cap heatmap of the top 15 tables (colour = 1-hour change), all tables, top traders, 1, 4 or 9 live candle charts (press `C`; pick the table per chart, saved in the browser), love meter, time and sales, news wire, and a breaking-news banner. The TV is silent; sound plays on the phone that trades.
 
 ## Market rules
 
@@ -49,7 +49,7 @@ The TV: a market-cap heatmap, all tables, top traders, 1, 4 or 9 live candle cha
 
 ## Host keys (with the PIN)
 
-`3` DELETE without WHERE · `4` prod down · `5` migration day · `6` blockchain · `7` GDPR audit · `8` cascade · `V` marriage threshold · `B` bot level · `9` reveal the migration SQL · `S` sound · `C` chart layout
+`3` DELETE without WHERE · `4` prod down · `5` migration day · `6` blockchain · `7` GDPR audit · `8` cascade · `V` marriage threshold · `B` bot level · `9` reveal the migration SQL · `C` chart layout
 
 ## Run it
 

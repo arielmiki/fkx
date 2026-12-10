@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { getBackend } from '../backend';
 import { arrow, candles, compact, fmt, mcap, treemap, hhmmss, leaderboard, liveMarriages, loveMeter, pct, signed, statusColor, statusOf, top9, volume5m } from '../derive';
-import { isMuted, isUnlocked, onUnlock, play, setMuted } from '../sfx';
 import type { Raw, Stock } from '../types';
 import { useNow, useRaw } from '../useRaw';
 import './terminal.css';
@@ -33,9 +32,6 @@ export default function Terminal() {
   const be = getBackend();
   const host = be.host;
   const [flash, setFlash] = useState<string | null>(null);
-  const [sound, setSound] = useState(!isMuted());
-  const [unlocked, setUnlocked] = useState(isUnlocked());
-  useEffect(() => onUnlock(() => setUnlocked(true)), []);
   const [layout, setLayoutState] = useState<Layout>(() => (Number(localStorage.getItem('fkx-layout')) || 4) as Layout);
   const setLayout = (l: Layout) => { localStorage.setItem('fkx-layout', String(l)); setLayoutState(l); };
 
@@ -55,14 +51,12 @@ export default function Terminal() {
     ['b', `BOTS ${cfg.bot_level}`, 'amb', () => host.config(cfg.marry_votes, (cfg.bot_level + 1) % 4)],
     ['9', cfg.revealed ? 'REOPEN' : 'REVEAL SQL', 'cya', host.reveal],
   ] : [];
-  const toggleSound = () => { setMuted(sound); setSound(!sound); if (!sound) play('buy'); };
 
   const cycle = () => setLayout(layout === 1 ? 4 : layout === 4 ? 9 : 1);
-  const keys = useRef({ actions, toggleSound, cycle });
-  keys.current = { actions, toggleSound, cycle };
+  const keys = useRef({ actions, cycle });
+  keys.current = { actions, cycle };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 's') { keys.current.toggleSound(); return; }
       if (e.key === 'c') { keys.current.cycle(); return; }
       const a = keys.current.actions.find((x) => x[0] === e.key);
       if (a) run(a[1], a[3]);
@@ -71,25 +65,19 @@ export default function Terminal() {
     return () => removeEventListener('keydown', onKey);
   }, []);
 
-  // heartbeat: the server runs it at most once a second, whoever calls (pg_cron also calls it)
+  // backup heartbeat: pg_cron ticks the market every second; a TV only nudges it when that has stalled
+  // (more than 2.5 s since the last tick), e.g. in demo mode with no pg_cron. Fewer calls, no pile-ups.
+  const lastTick = useRef<string | undefined>(undefined);
+  lastTick.current = raw?.market.last_tick;
   useEffect(() => {
-    const t = setInterval(() => be.tick().catch(() => {}), 1000);
+    const t = setInterval(() => {
+      const lt = lastTick.current ? Date.parse(lastTick.current) : 0;
+      if (Date.now() - lt > 2500) be.tick().catch(() => {});
+    }, 1000);
     return () => clearInterval(t);
   }, [be]);
 
-  // the room hears every player trade: "fak" on a buy, "bruh" on a sell (bots stay quiet)
-  const seen = useRef<number | null>(null);
-  const newest = raw?.trades[0]?.id ?? null;
-  useEffect(() => {
-    if (!live || newest === null) return;
-    if (seen.current !== null) {
-      // sound only for people: not the house traders, and not the market session's lab_ research bots
-      const people = new Set(raw.players.filter((p) => !p.bot && !p.name.startsWith('lab_')).map((p) => p.id));
-      const fresh = raw.trades.filter((t) => t.id > seen.current! && t.player_id && people.has(t.player_id));
-      if (fresh.length) play(fresh[0].side === 'BUY' ? 'buy' : 'sell');
-    }
-    seen.current = newest;
-  }, [newest, raw, live]);
+  // no sound on the TV (owner's call): fak and bruh play only on the phone of the person who taps
 
   const chaosIn = Math.max(0, Math.round((Date.parse(raw.market.next_chaos_at) - now) / 1000));
 
@@ -105,7 +93,7 @@ export default function Terminal() {
           <span className="amb">{hhmmss(now)} SGT</span>
         </div>
         <div className="tv-grid2">
-          <div className="col" style={{ gridTemplateRows: '340px minmax(0,1fr) 230px' }}>
+          <div className="col" style={{ gridTemplateRows: '540px minmax(0,1fr) 220px' }}>
             <Heatmap raw={raw} />
             <AllTables raw={raw} />
             <Traders raw={raw} />
@@ -119,7 +107,6 @@ export default function Terminal() {
           </div>
         </div>
         <div className="tv-status">
-          <button className={'fkey' + (sound && !unlocked ? ' blink' : '')} onClick={toggleSound}><b className={sound ? 'grn' : 'dim'}>S</b>{!sound ? 'SOUND OFF' : unlocked ? 'SOUND ON' : 'CLICK ANYWHERE FOR SOUND'}</button>
           <button className="fkey" onClick={cycle}><b className="amb">C</b>{layout} CHART{layout > 1 ? 'S' : ''}</button>
           {actions.map(([k, label, c, f]) => (
             <button key={k} className="fkey" onClick={() => run(label, f)}><b className={c}>{k.toUpperCase()}</b>{label}</button>
@@ -156,18 +143,19 @@ function heat(p: number) {
 }
 
 function Heatmap({ raw }: { raw: Raw }) {
-  const W = 392, H = 308;
-  const tiles = treemap(raw.stocks, W, H);
+  const W = 432, H = 500;
+  const top = [...raw.stocks].sort((a, b) => mcap(b) - mcap(a)).slice(0, 15);   // the 15 biggest by market cap
+  const tiles = treemap(top, W, H);
   const total = raw.stocks.reduce((a, s) => a + mcap(s), 0);
   return (
-    <Panel n={1} title="HEATMAP" sub={`size = market cap · ${compact(total)}`}>
+    <Panel n={1} title="HEATMAP" sub={`top ${top.length} by mcap · colour = 1h · ${compact(total)}`}>
       <div className="hm" style={{ width: W, height: H }}>
         {tiles.map(({ s, x, y, w, h }) => {
-          const p = pct(s), big = w > 90 && h > 60;
+          const p = pct(s), big = w > 90 && h > 60, fs = Math.max(12, Math.min(30, Math.sqrt(w * h) / 8));   // label grows with the tile
           return (
             <div key={s.id} className="hm-t" style={{ left: x, top: y, width: w - 2, height: h - 2, background: heat(p) }} title={`${s.sym} ${fmt(s.price)} · mcap ${compact(mcap(s))}`}>
-              {w > 46 && h > 26 && <b style={{ fontSize: big ? 17 : 12 }}>{s.sym}</b>}
-              {w > 46 && h > 40 && <span style={{ fontSize: big ? 15 : 11 }}>{arrow(p)}{fmt(Math.abs(p), 1)}%</span>}
+              {w > 46 && h > 26 && <b style={{ fontSize: fs }}>{s.sym}</b>}
+              {w > 46 && h > 40 && <span style={{ fontSize: fs * 0.85 }}>{arrow(p)}{fmt(Math.abs(p), 1)}%</span>}
               {big && <i>{fmt(s.price)} · {compact(mcap(s))}</i>}
             </div>
           );
@@ -180,8 +168,8 @@ function Heatmap({ raw }: { raw: Raw }) {
 function AllTables({ raw }: { raw: Raw }) {
   const rows = [...raw.stocks].sort((a, b) => mcap(b) - mcap(a));
   return (
-    <Panel n={2} title="ALL TABLES" sub="price · fair · %chg">
-      <div className="at head"><span>TICKER</span><span>PRICE</span><span>FAIR</span><span>MCAP</span><span>%CHG</span></div>
+    <Panel n={2} title="ALL TABLES" sub="price · fair · 1h change">
+      <div className="at head"><span>TICKER</span><span>PRICE</span><span>FAIR</span><span>MCAP</span><span>1H %</span></div>
       {rows.map((s, i) => (
         <div key={s.id} className={'at' + (i % 2 ? ' alt' : '')}>
           <span className="amb b ell">{s.sym}</span>
@@ -191,7 +179,6 @@ function AllTables({ raw }: { raw: Raw }) {
           <span style={{ color: col(pct(s)) }}>{arrow(pct(s))}{fmt(Math.abs(pct(s)), 1)}%</span>
         </div>
       ))}
-      <div className="dim" style={{ padding: '6px 8px', fontSize: 12, lineHeight: 1.4 }}>FAIR = value from relationships; price drifts back to it. <span className="cya">Blue</span> = below fair. MCAP = price × 250 shares per column.</div>
     </Panel>
   );
 }
@@ -335,7 +322,7 @@ function Love({ raw }: { raw: Raw }) {
 function Sales({ raw }: { raw: Raw }) {
   const sym = new Map(raw.stocks.map((s) => [s.id, s.sym]));
   return (
-    <Panel n={7} title="TIME & SALES" sub="fak = buy · bruh = sell">
+    <Panel n={7} title="TIME & SALES" sub="every buy and sell, newest first">
       {raw.trades.slice(0, 11).map((t) => (
         <div key={t.id} className={'ts' + (t.player_id ? ' human' : '')}>
           <span className="dim">{hhmmss(t.at)}</span><span className="ell">{t.who}</span><span className="amb ell">{sym.get(t.stock_id)}</span>
