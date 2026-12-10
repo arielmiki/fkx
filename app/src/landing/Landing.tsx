@@ -42,23 +42,26 @@ export default function Landing() {
   const tape = stocks.length ? [...stocks, ...stocks] : [];
   // the backdrop: the most active table's real last minutes, drawn as faint candles
   const hero = useMemo(() => {
-    if (!raw?.ticks.length) return [];
+    if (!raw?.ticks.length) return { id: '', candles: [] as { o: number; h: number; l: number; c: number }[] };
     const byStock = new Map<string, number[]>();
     for (const t of [...raw.ticks].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
       const a = byStock.get(t.stock_id) ?? []; a.push(t.price); byStock.set(t.stock_id, a);
     }
-    const series = [...byStock.values()].sort((a, b) => b.length - a.length)[0] ?? [];
+    // the most traded table right now
+    const id = [...raw.stocks].sort((a, b) => b.volume - a.volume)[0]?.id ?? [...byStock.keys()][0];
+    const series = byStock.get(id) ?? [];
     const out: { o: number; h: number; l: number; c: number }[] = [];
     for (let i = 0; i + 10 <= series.length; i += 10) {
       const w = series.slice(i, i + 10);
       out.push({ o: w[0], h: Math.max(...w), l: Math.min(...w), c: w[w.length - 1] });
     }
-    return out.slice(-60);
-  }, [raw?.ticks.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    return { id, candles: out.slice(-60) };
+  }, [raw ? 'ready' : 'wait']); // eslint-disable-line react-hooks/exhaustive-deps
+  const heroStock = stocks.find((x) => x.id === hero.id);
 
   return (
     <div className={'lp' + (leaving ? ' lp-out' : '')}>
-      <Backdrop candles={hero} />
+      <Backdrop candles={hero.candles} live={heroStock?.price} sym={heroStock?.sym} />
       <header className="lp-top">
         <span className="lp-badge">FKX</span>
         <span className="lp-dim">FOREIGN KEY EXCHANGE</span>
@@ -113,24 +116,39 @@ export default function Landing() {
   );
 }
 
-function Backdrop({ candles }: { candles: { o: number; h: number; l: number; c: number }[] }) {
+// The backdrop: the busiest table's real last minutes. Candles build up from left to right,
+// a glowing price line draws across them, and the last candle follows the live price.
+function Backdrop({ candles, live, sym }: { candles: { o: number; h: number; l: number; c: number }[]; live?: number; sym?: string }) {
   if (!candles.length) return <div className="lp-bg" />;
-  const W = 1200, H = 400, cw = W / candles.length;
-  const hi = Math.max(...candles.map((c) => c.h)), lo = Math.min(...candles.map((c) => c.l));
+  const cs = candles.map((c) => ({ ...c }));
+  if (live) { const z = cs[cs.length - 1]; z.c = live; z.h = Math.max(z.h, live); z.l = Math.min(z.l, live); }
+  const W = 1200, H = 400, cw = W / cs.length;
+  const hi = Math.max(...cs.map((c) => c.h)), lo = Math.min(...cs.map((c) => c.l));
   const y = (v: number) => 20 + ((hi - v) / (hi - lo || 1)) * (H - 40);
+  const line = cs.map((c, i) => `${(i * cw + cw / 2).toFixed(1)},${y(c.c).toFixed(1)}`).join(' ');
+  const last = cs[cs.length - 1];
   return (
     <div className="lp-bg" aria-hidden="true">
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-        {candles.map((c, i) => {
+        <defs>
+          <linearGradient id="lp-fade" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stopColor="#FFB000" stopOpacity=".18" /><stop offset="1" stopColor="#FFB000" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <polygon className="lp-area" points={`${cw / 2},${H} ${line} ${W - cw / 2},${H}`} fill="url(#lp-fade)" />
+        {cs.map((c, i) => {
           const color = c.c >= c.o ? '#00D26A' : '#FF3B3B', x = i * cw;
           return (
-            <g key={i}>
+            <g key={i} className={'lp-candle' + (i === cs.length - 1 ? ' lp-last' : '')} style={{ animationDelay: `${i * 22}ms` }}>
               <rect x={x + cw / 2 - 1} width="2" y={y(c.h)} height={Math.max(1, y(c.l) - y(c.h))} fill={color} />
               <rect x={x + 3} width={cw - 6} y={y(Math.max(c.o, c.c))} height={Math.max(2, Math.abs(y(c.o) - y(c.c)))} fill={color} />
             </g>
           );
         })}
+        <polyline className="lp-line" points={line} fill="none" stroke="#FFB000" strokeWidth="2.5" vectorEffect="non-scaling-stroke" pathLength={1} />
+        <circle className="lp-dot" cx={W - cw / 2} cy={y(last.c)} r="5" fill="#FFB000" />
       </svg>
+      {sym && <span className="lp-bg-label" style={{ top: `calc(12% + ${(y(last.c) / H) * 50}% - 10px)`, right: 'calc(300px + 80px)' }}>{sym} {fmt(last.c)}</span>}
     </div>
   );
 }
