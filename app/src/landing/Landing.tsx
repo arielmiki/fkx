@@ -6,7 +6,7 @@ import { arrow, fmt, pct } from '../derive';
 import { useNow, useRaw } from '../useRaw';
 import './landing.css';
 
-const SECONDS = 15;
+const SECONDS = 5;
 
 const STEPS = [
   { k: 'BUY / SELL', c: 'up', t: 'Tables are stocks', d: 'Every database table trades on the big screen. Buying pushes a price up ("fak"), selling pushes it down ("bruh").' },

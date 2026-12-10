@@ -23,7 +23,7 @@ Live: **https://fkx.vercel.app** (open on a desktop) · phones: **https://fkx.ve
 
 | URL | Who | What |
 |---|---|---|
-| `/` | Desktop | Landing page: what the game is and how to play; opens the terminal after 15 s. |
+| `/` | Desktop | Landing page: what the game is and how to play; opens the terminal after 5 s. |
 | `/#/tv` | Desktop or TV | Trading terminal at 1920×1080 (scales to any screen), view only. |
 | `/#/tv?pin=<HOST_PIN>` | Host, on the TV | Same terminal with the host keys. |
 | `/#/play` | Phones | Join, TRADE, SWIPE, WALLET (balance, holdings, list your own table), NEWS. The TV shows a QR code to it; a phone opening `/` is sent here. |
