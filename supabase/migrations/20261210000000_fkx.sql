@@ -1014,11 +1014,34 @@ begin
   end loop;
 end $$;
 
+-- The heartbeat loop. pg_cron opens a brand-new connection for every run; at one run a second that meant
+-- a cold backend every second, recompiling the market functions each time, and on the small free instance
+-- the memory churn pushed it into constant swapping (the Disk IO budget) and slowed everything. Now one
+-- run a minute loops for ~58 s, ticking once a second in the same warm connection and committing each tick
+-- so screens see it at once. tick() itself still skips when another tick is running.
+create or replace procedure private.tick_loop(secs int default 58) language plpgsql as $$
+declare
+  stop timestamptz := clock_timestamp() + make_interval(secs => secs);
+  t timestamptz;
+begin
+  while clock_timestamp() < stop loop
+    t := clock_timestamp();
+    begin
+      perform public.tick();
+    exception when others then
+      raise warning 'tick failed: %', sqlerrm;
+    end;
+    commit;
+    perform pg_sleep(greatest(0.05, 1.0 - extract(epoch from clock_timestamp() - t)));
+  end loop;
+end $$;
+revoke all on procedure private.tick_loop(int) from public, anon, authenticated;
+
 -- pg_cron keeps the market moving with no screen open (on Supabase: enable the pg_cron extension)
 do $$
 begin
   create extension if not exists pg_cron;
-  perform cron.schedule('fkx-tick', '1 seconds', 'select public.tick()');
+  perform cron.schedule('fkx-tick', '* * * * *', 'call private.tick_loop()');
   -- a tick a second writes 86,400 run logs a day; keep only the last hour
   perform cron.schedule('fkx-cron-log-purge', '7 * * * *',
     $q$delete from cron.job_run_details where end_time < now() - interval '1 hour'$q$);
