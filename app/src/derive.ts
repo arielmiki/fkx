@@ -157,8 +157,8 @@ export function houseQuote(s: Stock, qty: number, side: 'buy' | 'sell') {
   const h = Math.max(s.depth, s.spread * s.heat);
   let mid = s.price / (1 + (s.sentiment ?? 0)), total = 0;   // the house ignores vote and swipe mood
   for (let i = 0; i < qty; i++) {
-    if (side === 'buy') { total += Math.max(0.01, Math.ceil(mid * (1 + h + Math.max(s.shock, 0)) * 100 - 1e-9) / 100); mid *= 1 + s.depth; }
-    else { total += Math.max(0.01, Math.floor(mid * (1 - h - Math.max(-s.shock, 0)) * 100 + 1e-9) / 100); mid /= 1 + s.depth; }
+    if (side === 'buy') { total += Math.max(0.01, Math.ceil(mid * (1 + h + Math.max(s.shock ?? 0, 0)) * 100 - 1e-9) / 100); mid *= 1 + s.depth; }
+    else { total += Math.max(0.01, Math.floor(mid * (1 - h - Math.max(-(s.shock ?? 0), 0)) * 100 + 1e-9) / 100); mid /= 1 + s.depth; }
   }
   return total;
 }

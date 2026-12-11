@@ -168,13 +168,13 @@ function Heatmap({ raw }: { raw: Raw }) {
 function AllTables({ raw }: { raw: Raw }) {
   const rows = [...raw.stocks].sort((a, b) => mcap(b) - mcap(a));
   return (
-    <Panel n={2} title="ALL TABLES" sub="price · fair · 1h change">
-      <div className="at head"><span>TICKER</span><span>PRICE</span><span>FAIR</span><span>MCAP</span><span>1H %</span></div>
+    <Panel n={2} title="ALL TABLES" sub="price · book value · 1h change">
+      <div className="at head"><span>TICKER</span><span>PRICE</span><span>BOOK</span><span>MCAP</span><span>1H %</span></div>
       {rows.map((s, i) => (
         <div key={s.id} className={'at' + (i % 2 ? ' alt' : '')}>
           <span className="amb b ell">{s.sym}</span>
           <span>{fmt(s.price)}</span>
-          <span style={{ color: s.price < s.fair ? 'var(--cya)' : '#8A8A8A' }}>{fmt(s.fair)}</span>
+          <span style={{ color: '#8A8A8A' }}>{fmt(s.fair)}</span>
           <span className="dim2">{compact(mcap(s))}</span>
           <span style={{ color: col(pct(s)) }}>{arrow(pct(s))}{fmt(Math.abs(pct(s)), 1)}%</span>
         </div>
@@ -225,7 +225,7 @@ function ChartGrid({ raw, layout, setLayout }: { raw: Raw; layout: Layout; setLa
   const cols = layout === 9 ? 3 : 1, rows = layout === 9 ? 3 : layout;
   const right = (
     <span className="lay">
-      <i>dashed = fair value · pick a table on each chart · C to switch</i>
+      <i>dashed = book value · pick a table on each chart · C to switch</i>
       {([1, 4, 9] as Layout[]).map((l) => <button key={l} className={l === layout ? 'on' : ''} onClick={() => setLayout(l)}>{l}</button>)}
     </span>
   );
@@ -249,7 +249,10 @@ function ChartGrid({ raw, layout, setLayout }: { raw: Raw; layout: Layout; setLa
 function MiniChart({ raw, s, vol, count, picker }: { raw: Raw; s: Stock; vol: number; count: number; picker?: React.ReactNode }) {
   const cs = useMemo(() => candles(raw, s.id, 10000, count), [raw, s.id, count]);
   const W = 300, H = 160, cw = W / cs.length;
-  const hi = Math.max(s.fair, ...cs.map((c) => c.h)) * 1.01, lo = Math.min(s.fair, ...cs.map((c) => c.l)) * 0.99;
+  // the book line is a reference: drawn only when it is near the candles, so a far-off book value never squashes the chart
+  const ch = Math.max(...cs.map((c) => c.h)), cl = Math.min(...cs.map((c) => c.l));
+  const book = s.fair <= ch * 1.15 && s.fair >= cl * 0.85;
+  const hi = Math.max(book ? s.fair : 0, ch) * 1.01, lo = Math.min(book ? s.fair : Infinity, cl) * 0.99;
   const y = (v: number) => ((hi - v) / (hi - lo || 1)) * H;
   const st = statusOf(s);
   const p = pct(s);
@@ -266,7 +269,7 @@ function MiniChart({ raw, s, vol, count, picker }: { raw: Raw; s: Stock; vol: nu
       </div>
       <div className="mc-c">
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${s.sym} price chart`}>
-          <line x1="0" x2={W} y1={y(s.fair)} y2={y(s.fair)} stroke="#3AC7FF" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />
+          {book && <line x1="0" x2={W} y1={y(s.fair)} y2={y(s.fair)} stroke="#3AC7FF" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />}
           {cs.map((c, i) => {
             const color = c.c >= c.o ? '#00D26A' : '#FF3B3B', x = i * cw;
             return (
@@ -277,7 +280,7 @@ function MiniChart({ raw, s, vol, count, picker }: { raw: Raw; s: Stock; vol: nu
             );
           })}
         </svg>
-        <span className="mc-fair" style={{ top: `${(y(s.fair) / H) * 100}%`, transform: y(s.fair) < H * 0.15 ? 'translateY(20%)' : undefined }}>FAIR {fmt(s.fair)}</span>
+        {book && <span className="mc-fair" style={{ top: `${(y(s.fair) / H) * 100}%`, transform: y(s.fair) < H * 0.15 ? 'translateY(20%)' : undefined }}>BOOK {fmt(s.fair)}</span>}
       </div>
     </div>
   );

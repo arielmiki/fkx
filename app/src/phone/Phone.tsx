@@ -65,7 +65,7 @@ function Join({ onJoin, err, demo }: { onJoin: (n: string) => void; err: string 
         <li><b className="up">BUY</b> pushes a price up, <b className="dn">SELL</b> pushes it down. Everyone sees it live.</li>
         <li><b className="amb">SWIPE</b> pairs of tables: MARRY or NOPE. Enough votes and they marry: a <b>real foreign key</b> is created. Married tables are worth more.</li>
         <li><b className="cya">LIST</b> your own table (IPO) from WALLET for 250 coins, once per game. You get 5 shares.</li>
-        <li>Chaos hits every 2 minutes. Prices always drift back to their <b>fair value</b>.</li>
+        <li>News hits every 2 minutes, good or bad, and it sticks: a crash may not come back.</li>
       </ol>
       <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) onJoin(name.trim()); }} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <label htmlFor="nm" className="dim">TRADER NAME</label>
@@ -99,7 +99,7 @@ function TradeTab({ raw, meId, act }: { raw: Raw; meId: string; act: Act }) {
           <span style={{ fontSize: 18 }}>{fmt(s.price)} <span style={{ fontSize: 13, color: pct(s) >= 0 ? 'var(--up)' : 'var(--dn)' }}>{arrow(pct(s))}{fmt(Math.abs(pct(s)), 1)}%</span></span></div>
         <div className="row" style={{ fontSize: 13 }}>
           <span style={{ color: statusColor(st) }}>{st}</span>
-          <span className="dim2">FAIR <b className={s.price < s.fair ? 'cya' : ''}>{fmt(s.fair)}</b> {s.price < s.fair ? '(cheap)' : '(pricey)'}</span>
+          <span className="dim2">BOOK <b>{fmt(s.fair)}</b></span>
         </div>
         <p className="profile">"{s.profile}"</p>
         <div className="dim" style={{ fontSize: 12 }}>YOU OWN {h?.qty ?? 0}{h?.qty ? ` · AVG ${fmt(h.avg)}` : ''}</div>
@@ -169,7 +169,7 @@ function SwipeTab({ raw, act }: { raw: Raw; act: Act }) {
         <button className="btn sell big" onClick={() => vote(false)}>✕ NOPE</button>
         <button className="btn buy big" onClick={() => vote(true)}>♥ MARRY</button>
       </div>
-      <div className="dim" style={{ fontSize: 12, textAlign: 'center', lineHeight: 1.5 }}>{need} net votes with 70% MARRY = marriage: fair value +10% for both.<br />Tip: buy before the wedding.</div>
+      <div className="dim" style={{ fontSize: 12, textAlign: 'center', lineHeight: 1.5 }}>{need} net votes with 70% MARRY = marriage: +10% for both.<br />Tip: buy before the wedding.</div>
     </>
   );
 }
@@ -258,7 +258,7 @@ const STEPS = [
   { t: 'BUY makes it go up', d: 'Buying pushes the price up, selling pushes it down, and the whole room hears it: "fak" on a buy, "bruh" on a sell.', c: 'up' },
   { t: 'SWIPE to marry tables', d: 'Vote MARRY or NOPE on pairs. Enough votes and they marry: a real foreign key is created and both prices jump. Buy before the wedding.', c: 'amb' },
   { t: 'LIST your own table', d: 'In WALLET, pay 250 coins to launch your own table (IPO) on the big screen. You get 5 shares. Add a column like user_id so it can marry.', c: 'cya' },
-  { t: 'Watch for chaos', d: 'Every ~2 minutes something breaks: DELETE without WHERE, GDPR audits, the CEO discovers blockchain. Prices always drift back to fair value.', c: 'dn' },
+  { t: 'Watch for chaos', d: 'Every ~2 minutes something breaks: DELETE without WHERE, GDPR audits, the CEO discovers blockchain, or something goes right. Up or down is a coin flip, and the move sticks. Shares also pay a small dividend every minute.', c: 'dn' },
 ];
 
 function Guide({ onClose }: { onClose: () => void }) {

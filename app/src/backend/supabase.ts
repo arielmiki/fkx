@@ -3,6 +3,9 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Backend, EventKind, Raw, Tick } from '../types';
 
+// every column of stocks a player may read; drift and shock (the engine's plan) are not granted to players
+const STOCK_COLS = 'id,sym,cols,profile,base,fair,price,open,high,low,volume,marriages,refs,listed_by,listed_at,orphan_since,orphan_warned,last_spike_at,vol,heat,spread,depth,mm_inv,mm_cash,sentiment,ref_price';
+
 // light = a phone: skips the price history (only the TV draws charts) and refreshes less often
 export function createSupabase(url: string, anonKey: string, hostPin: string | null, light = false): Backend {
   const sb = createClient(url, anonKey);
@@ -70,7 +73,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     const keep = <T,>(v: T) => Promise.resolve(v);
     const [market, stocks, players, holdings, trades, pairs, marriages, news, mySwipes, votes] = await Promise.all([
       must(sb.from('market').select('*').single()),
-      must(sb.from('stocks').select('*').order('id')),
+      must(sb.from('stocks').select(STOCK_COLS).order('id')),
       slow ? must(sb.from('players').select('id,name,cash,last_ipo_at,bot')) : keep(last!.players),
       slow ? must(sb.from('holdings').select('*').gt('qty', 0)) : keep(last!.holdings),
       must(sb.from('trades').select('*').order('id', { ascending: false }).limit(60)),
@@ -83,7 +86,7 @@ export function createSupabase(url: string, anonKey: string, hostPin: string | n
     ]);
     return {
       market: market as unknown as Raw['market'],
-      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'shock', 'sentiment', 'ref_price']),
+      stocks: num(stocks as Raw['stocks'], ['base', 'fair', 'price', 'open', 'high', 'low', 'spread', 'depth', 'heat', 'sentiment', 'ref_price']),
       players: num(players as Raw['players'], ['cash']),
       holdings: num(holdings as Raw['holdings'], ['avg']),
       trades: num(trades as Raw['trades'], ['price']),

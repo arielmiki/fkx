@@ -12,7 +12,7 @@ const STEPS = [
   { k: 'BUY / SELL', c: 'up', t: 'Tables are stocks', d: 'Every database table trades on the big screen. Buying pushes a price up ("fak"), selling pushes it down ("bruh").' },
   { k: 'SWIPE', c: 'amb', t: 'Marry two tables', d: 'Phones vote MARRY or NOPE on pairs. Enough love and the room runs a real ALTER TABLE … ADD FOREIGN KEY.' },
   { k: 'IPO', c: 'cya', t: 'List your own table', d: 'Pay 250 coins and a real table appears in the database, with its own ticker, live.' },
-  { k: 'CHAOS', c: 'dn', t: 'Prod breaks. Often.', d: 'DELETE without WHERE, GDPR audits, the CEO discovers blockchain. Prices crash, then drift back to fair value.' },
+  { k: 'CHAOS', c: 'dn', t: 'Prod breaks. Often.', d: 'DELETE without WHERE, GDPR audits, the CEO discovers blockchain. Good news and bad, a coin flip each time, and the move sticks.' },
 ];
 
 const STACK = ['Anonymous Auth', 'Postgres functions', 'Row Level Security', 'Realtime', 'pg_cron · 1 s ticks', 'Real foreign keys'];
